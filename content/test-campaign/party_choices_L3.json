@@ -1,0 +1,89 @@
+{
+  "_source": "sample party defaults for the level-3 sheets (not the player's picks)",
+  "bram": {
+    "subclass": "Champion",
+    "skills": [
+      "Athletics",
+      "Perception"
+    ],
+    "background_skills": [
+      "Intimidation",
+      "Survival"
+    ]
+  },
+  "nessa": {
+    "subclass": "Thief",
+    "skills": [
+      "Stealth",
+      "Perception",
+      "Sleight of Hand",
+      "Acrobatics"
+    ],
+    "background_skills": [
+      "Deception",
+      "Investigation"
+    ],
+    "expertise": [
+      "Stealth",
+      "Thieves' tools"
+    ]
+  },
+  "cassian": {
+    "subclass": "Life",
+    "skills": [
+      "Medicine",
+      "Religion"
+    ],
+    "background_skills": [
+      "Insight",
+      "Persuasion"
+    ],
+    "armor": "Chain mail",
+    "cantrips": [
+      "Sacred Flame",
+      "Guidance",
+      "Spare the Dying"
+    ]
+  },
+  "ivo": {
+    "subclass": "Evocation",
+    "skills": [
+      "Arcana",
+      "History"
+    ],
+    "background_skills": [
+      "Investigation",
+      "Insight"
+    ],
+    "cantrips": [
+      "Fire Bolt",
+      "Mage Hand",
+      "Prestidigitation"
+    ],
+    "spellbook": [
+      "Magic Missile",
+      "Shield",
+      "Detect Magic",
+      "Mage Armor",
+      "Burning Hands",
+      "Misty Step",
+      "Scorching Ray",
+      "Sleep",
+      "Thunderwave",
+      "Web"
+    ],
+    "prepared": [
+      "Magic Missile",
+      "Shield",
+      "Detect Magic",
+      "Mage Armor",
+      "Misty Step",
+      "Scorching Ray",
+      "Thunderwave"
+    ],
+    "spellbook_remove": [
+      "Fireball",
+      "Counterspell"
+    ]
+  }
+}

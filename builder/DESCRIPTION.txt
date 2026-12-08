@@ -1,0 +1,1 @@
+Runs a private, spoiler-free D&D 5e campaign for one player: interviews you (Standard or Custom), writes the story as numbered cards it keeps hidden, and hands each chapter to a fresh, tested DM with your party's state carried over exactly. Unofficial fan tool, not affiliated with Wizards of the Coast.

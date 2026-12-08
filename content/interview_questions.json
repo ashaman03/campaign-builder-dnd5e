@@ -1,0 +1,375 @@
+{
+ "version": "0.2.6",
+ "edition": {
+  "value": "5e 2014 (PHB + common supplements)",
+  "asked": false,
+  "note": "First shipped template: 5e 2014 only. 2024 and house-blend are later-version interview options (Q1)."
+ },
+ "path_question": "Before we start: do you want **Standard** (15 quick questions, sensible defaults for everything else) or **Custom** (about 27 questions so you can tune everything)? Reply Standard or Custom.",
+ "batch_size": 4,
+ "questions": [
+  {
+   "num": 2,
+   "id": "experience",
+   "section": "A. Basics",
+   "text": "How experienced are you with D&D: new, some, or veteran? This sets how much rules explanation the DM gives.",
+   "default": "some",
+   "standard": true,
+   "custom": true
+  },
+  {
+   "num": 3,
+   "id": "who_rolls",
+   "section": "A. Basics",
+   "text": "Who rolls the dice: the bot (logged script), you (paste results), or both?",
+   "default": "bot",
+   "standard": true,
+   "custom": true
+  },
+  {
+   "num": 4,
+   "id": "dice_companion",
+   "section": "A. Basics",
+   "text": "Do you want the optional dice companion (a tap-to-roll screen)? It is optional and its rolls only count if you paste them.",
+   "default": "no",
+   "standard": false,
+   "custom": false,
+   "optional": true
+  },
+  {
+   "num": 5,
+   "id": "address",
+   "section": "A. Basics",
+   "text": "How do you want to be addressed in play (your name, \"you\", or a party title)?",
+   "default": "you",
+   "standard": false,
+   "custom": true
+  },
+  {
+   "num": 6,
+   "id": "tone",
+   "section": "B. Tone and content",
+   "text": "Pick or describe a tone: heroic, grimdark, gritty-realistic, whimsical, mystery-noir, horror-lite, etc. Name one or two books, games, or shows as references.",
+   "default": "heroic with real danger",
+   "standard": true,
+   "custom": true
+  },
+  {
+   "num": 6.5,
+   "id": "setting_type",
+   "section": "B. Tone and content",
+   "text": "What type of world should this be: classic medieval fantasy; low-magic and gritty; high fantasy; sci-fantasy (5e-compatible, for example spelljammer-like or magitech); or custom (describe it)? Default is classic medieval fantasy, because this is D&D 5e.",
+   "default": "classic medieval fantasy",
+   "standard": true,
+   "custom": true
+  },
+  {
+   "num": 7,
+   "id": "story_fight_ratio",
+   "section": "B. Tone and content",
+   "text": "Ratio of story scenes to fights? Pick 1, 2 or 3:\n1) Story-heavy (about 1 fight per chapter)\n2) Even split (1-2 fights per chapter)\n3) Fight-heavy (2-3 fights per chapter)",
+   "default": "even split",
+   "standard": true,
+   "custom": true,
+   "options": {
+    "1": "story-heavy",
+    "2": "even split",
+    "3": "fight-heavy"
+   }
+  },
+  {
+   "num": 8,
+   "id": "lethality",
+   "section": "B. Tone and content",
+   "text": "How lethal should it be: heroes rarely die, real danger, or brutal?",
+   "default": "real danger",
+   "standard": true,
+   "custom": true
+  },
+  {
+   "num": 8.5,
+   "id": "difficulty_tier",
+   "section": "B. Tone and content",
+   "text": "How hard should fights be? Pick 1-4:\n1) Easy: fights rarely threaten the party (DMG Easy; set pieces Medium or Hard)\n2) Normal: real fights, few close calls (DMG Medium or Hard; set pieces Hard or Deadly)\n3) Hard: a real challenge for a party that walks in and swings (DMG Hard; set pieces Deadly)\n4) Brutal: every fight can kill, but every fight is winnable and good strategy is clearly rewarded (DMG Hard or Deadly; set pieces Deadly, never over 1.3x Deadly)\nPrep and clever tactics always make a fight easier, through the normal rules (advantage, cover, positioning, terrain, surprise), never by changing dice.",
+   "default": "3",
+   "standard": true,
+   "custom": true,
+   "options": {
+    "1": "easy",
+    "2": "normal",
+    "3": "hard",
+    "4": "brutal"
+   }
+  },
+  {
+   "num": 9,
+   "id": "hard_lines",
+   "section": "B. Tone and content",
+   "text": "Content to avoid (hard lines): any topics, creatures, or themes? Any fade-to-black preferences?",
+   "default": "none stated",
+   "standard": true,
+   "custom": true
+  },
+  {
+   "num": 10,
+   "id": "enemies",
+   "section": "B. Tone and content",
+   "text": "Enemy preferences: monsters or humans? Any creature types you never want? Villains who can't be negotiated with, or ones who can?",
+   "default": "mostly monsters; main threat cannot be negotiated with; beaten humans may surrender or flee",
+   "standard": true,
+   "custom": true
+  },
+  {
+   "num": 11,
+   "id": "humor",
+   "section": "B. Tone and content",
+   "text": "Humor level: none, light, or frequent?",
+   "default": "light",
+   "standard": false,
+   "custom": true
+  },
+  {
+   "num": 12,
+   "id": "party",
+   "section": "C. Party",
+   "text": "How many characters, and are they all yours? For each: name, pronouns, race, class, level, background.",
+   "default": null,
+   "standard": true,
+   "custom": true
+  },
+  {
+   "num": 12.5,
+   "id": "start_level",
+   "section": "C. Party",
+   "text": "What level should the party start at (1 to 5 are supported; default is 1), and roughly what level should it end at? Milestone leveling. The sheets are built at the start level.",
+   "default": "level 1 start; end level from campaign length; milestone leveling",
+   "standard": true,
+   "custom": true
+  },
+  {
+   "num": 13,
+   "id": "sheets",
+   "section": "C. Party",
+   "text": "Sheets: paste them, link them, or have the builder generate them from a short concept? (The builder validates sheets and stores them in state.json.)",
+   "default": "generate from concept",
+   "standard": true,
+   "custom": true
+  },
+  {
+   "num": 14,
+   "id": "personalities",
+   "section": "C. Party",
+   "text": "Optional per character: a personality line and one hook the story can use.",
+   "default": "none",
+   "standard": false,
+   "custom": true
+  },
+  {
+   "num": 15,
+   "id": "party_rules",
+   "section": "C. Party",
+   "text": "Any party rules: formation, standing orders (search procedure, watch rotation, who talks), default protective reactions?",
+   "default": "two front, two rear; default watch rotation; search before looting",
+   "standard": false,
+   "custom": false,
+   "optional": true
+  },
+  {
+   "num": 16,
+   "id": "companions",
+   "section": "C. Party",
+   "text": "Do you want companions or hirelings?",
+   "default": "no",
+   "standard": false,
+   "custom": true
+  },
+  {
+   "num": 17,
+   "id": "length",
+   "section": "D. Scope",
+   "text": "Campaign length: one-shot (1 card), short (3-4), standard (8-10), or long (15+)?",
+   "default": "short (3 cards)",
+   "standard": true,
+   "custom": true
+  },
+  {
+   "num": 19,
+   "id": "ending",
+   "section": "D. Scope",
+   "text": "Ending type: closed arc, open-ended, or closed arc with a sequel hook?",
+   "default": "closed arc",
+   "standard": false,
+   "custom": true
+  },
+  {
+   "num": 20,
+   "id": "setting",
+   "section": "D. Scope",
+   "text": "Setting seed: invent a world, use a known setting, or a simple \"one region, one threat\" start?",
+   "default": "one region, one threat",
+   "standard": false,
+   "custom": true,
+   "optional": false
+  },
+  {
+   "num": 21,
+   "id": "narration",
+   "section": "E. Play style",
+   "text": "Narration density: rich scene narration or tight? Typical reply length?",
+   "default": "about 200-300 words outside fights",
+   "standard": false,
+   "custom": true
+  },
+  {
+   "num": 22,
+   "id": "fight_pacing",
+   "section": "E. Play style",
+   "text": "How should combat be played? Pick 1, 2 or 3:\n1) Play out combat every turn (higher token use)\n2) Play out every turn for bosses; auto combat for other fights, based on the strategy you give\n3) All combat is auto combat, based on the opening strategy\nAuto combat (one pass): at fight start the DM asks for (or uses) your strategy, then resolves the fight from it in one reply, every roll rolled and cited, and pauses for events or twists, low health, a single-use item or major resource, or anything your strategy doesn't cover. You can change this anytime by saying so.",
+   "default": "2",
+   "standard": true,
+   "custom": true,
+   "options": {
+    "1": "turn-by-turn",
+    "2": "bosses turn-by-turn, other fights auto",
+    "3": "all auto"
+   }
+  },
+  {
+   "id": "card_testing",
+   "text": "How should I test each chapter before I hand it to a DM? Pick 1, 2 or 3:\n1) Full test: I play the chapter through in a sandbox and score it. Slower and it uses noticeably more of your plan usage, but gives the best feedback on tone and fight feel.\n2) Quick check (recommended): no playthrough; I run scripted checks only (fights, opening, names and pronouns, spoilers), about a minute and very little usage.\n3) None: skip testing. The checks that protect your game state and spoilers still always run. You can change this any time by telling me.",
+   "default": "2",
+   "standard": true,
+   "custom": true,
+   "options": {
+    "1": "full test",
+    "2": "quick check",
+    "3": "none"
+   }
+  },
+  {
+   "num": 23,
+   "id": "difficulty",
+   "section": "E. Play style",
+   "text": "Prep assumption: fights are tuned for a party that walks in and swings. Should they instead assume careful prep? (How hard fights are is the difficulty question.)",
+   "default": "assume no extra prep; prep and tactics only make fights easier",
+   "standard": false,
+   "custom": true
+  },
+  {
+   "num": 24,
+   "id": "bookkeeping",
+   "section": "E. Play style",
+   "text": "Shops, downtime, rests, and bookkeeping: play it out, or summarize? Which do you want fully played (interrogations, reports, shopping, record reviews)?",
+   "default": "one-line summary for all of these",
+   "standard": false,
+   "custom": true
+  },
+  {
+   "num": 25,
+   "id": "recommendations",
+   "section": "E. Play style",
+   "text": "Should the DM make recommendations when you're stuck?",
+   "default": "no, options only, unless you ask the party in character",
+   "standard": false,
+   "custom": false,
+   "optional": true
+  },
+  {
+   "num": 26,
+   "id": "status_block",
+   "section": "E. Play style",
+   "text": "Status block: which fields do you want? (Default: day, time, place, heading; HP per character; gold; party.)",
+   "default": "default status block",
+   "standard": false,
+   "custom": true
+  },
+  {
+   "num": 27,
+   "id": "self_correct",
+   "section": "E. Play style",
+   "text": "Should the DM correct its own mistakes that favored you?",
+   "default": "yes, always",
+   "standard": false,
+   "custom": false,
+   "optional": true
+  },
+  {
+   "num": 28,
+   "id": "crits",
+   "section": "E. Play style",
+   "text": "Natural 20 crits for everyone? Crit rule?",
+   "default": "nat 20 is a crit for all, player and foes alike; crit doubles damage dice",
+   "standard": false,
+   "custom": false,
+   "optional": true
+  },
+  {
+   "num": 29,
+   "id": "retcons",
+   "section": "E. Play style",
+   "text": "Retcons: if the DM errs, may it fix the world, or must it ask first?",
+   "default": "show the fix, get an OK",
+   "standard": false,
+   "custom": false,
+   "optional": true
+  },
+  {
+   "num": 30,
+   "id": "twists",
+   "section": "F. Spoilers",
+   "text": "How much do you like twists: none, a few, many? Should the DM ever hint at what's ahead?",
+   "default": "a few twists; never hint ahead",
+   "standard": false,
+   "custom": true
+  },
+  {
+   "num": 31,
+   "id": "mid_questions",
+   "section": "F. Spoilers",
+   "text": "May the builder ask you mid-campaign questions that reveal nothing?",
+   "default": "yes",
+   "standard": false,
+   "custom": true
+  },
+  {
+   "num": 32,
+   "id": "house_rules",
+   "section": "G. House rules",
+   "text": "Anything you always change: crit damage, healing, encumbrance, potion rules, flanking, feats, multiclassing, spell lists?",
+   "default": "none",
+   "standard": false,
+   "custom": false,
+   "optional": true
+  },
+  {
+   "num": 33,
+   "id": "banned",
+   "section": "G. House rules",
+   "text": "Anything banned or forced (specific spells, items, feats)?",
+   "default": "none",
+   "standard": false,
+   "custom": false,
+   "optional": true
+  },
+  {
+   "num": 34,
+   "id": "dm_location",
+   "section": "H. Logistics",
+   "text": "Where should the DM chats live (a new bot per DM is the default), and how do you want to be told a new DM is ready?",
+   "default": "new bot per DM; one message from the builder",
+   "standard": false,
+   "custom": false,
+   "optional": true
+  },
+  {
+   "num": 35,
+   "id": "recaps",
+   "section": "H. Logistics",
+   "text": "Should the builder keep a player-safe recap you can read between sessions?",
+   "default": "yes, only what the party has seen",
+   "standard": false,
+   "custom": false,
+   "optional": true
+  }
+ ]
+}

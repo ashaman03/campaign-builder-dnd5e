@@ -1,0 +1,598 @@
+{
+  "party": [
+    {
+      "id": "bram",
+      "name": "Bram",
+      "pronouns": "he/him",
+      "class": "Fighter 3 (Champion)",
+      "level": 3,
+      "prof": 2,
+      "hp": {
+        "cur": 28,
+        "max": 28,
+        "temp": 0
+      },
+      "ac": 18,
+      "ac_note": "chain mail 16 + shield 2",
+      "abilities": {
+        "str": 17,
+        "dex": 12,
+        "con": 15,
+        "int": 9,
+        "wis": 11,
+        "cha": 10
+      },
+      "mods": {
+        "str": 3,
+        "dex": 1,
+        "con": 2,
+        "int": -1,
+        "wis": 0,
+        "cha": 0
+      },
+      "saves": [
+        "str",
+        "con"
+      ],
+      "save_bonus": {
+        "str": 5,
+        "dex": 1,
+        "con": 4,
+        "int": -1,
+        "wis": 0,
+        "cha": 0
+      },
+      "skills": {
+        "Athletics": 5,
+        "Intimidation": 2,
+        "Perception": 2,
+        "Survival": 2
+      },
+      "expertise": [],
+      "tools": {},
+      "passive_perception": 12,
+      "attacks_per_action": 1,
+      "attacks": [
+        "Longsword: +5 to hit, 1d8+5 (Dueling, one hand; two-handed 1d10+3)"
+      ],
+      "conditions": [],
+      "features": [
+        {
+          "name": "Fighting Style: Dueling",
+          "text": "+2 damage with a melee weapon held in one hand and no other weapon (a shield is fine)."
+        },
+        {
+          "name": "Action Surge",
+          "text": "Once per short or long rest: take one extra action on your turn (not another Attack bonus action)."
+        },
+        {
+          "name": "Improved Critical",
+          "text": "Weapon attacks score a critical hit on a roll of 19 or 20."
+        }
+      ],
+      "limited_use": [
+        {
+          "name": "Second Wind",
+          "uses": 1,
+          "max": 1,
+          "recharge": "short"
+        },
+        {
+          "name": "Action Surge",
+          "uses": 1,
+          "max": 1,
+          "recharge": "short"
+        }
+      ],
+      "equipment": [
+        {
+          "name": "Longsword",
+          "qty": 1
+        },
+        {
+          "name": "Shield",
+          "qty": 1
+        },
+        {
+          "name": "Chain mail",
+          "qty": 1
+        }
+      ],
+      "single_use_items": [
+        {
+          "name": "Potion of Healing",
+          "charges": 1,
+          "max": 1,
+          "consumed_when": "drunk",
+          "expended": false
+        }
+      ],
+      "gold": 30,
+      "build": {
+        "from": "Fighter 3",
+        "to_level": 3,
+        "asi": [],
+        "subclass": "Champion",
+        "choices_source": "sample party defaults for the level-3 sheets (not the player's picks)",
+        "notes": []
+      }
+    },
+    {
+      "id": "nessa",
+      "name": "Nessa",
+      "pronouns": "she/her",
+      "class": "Rogue 3 (Thief)",
+      "level": 3,
+      "prof": 2,
+      "hp": {
+        "cur": 21,
+        "max": 21,
+        "temp": 0
+      },
+      "ac": 15,
+      "ac_note": "leather armor 11 + DEX +4",
+      "abilities": {
+        "str": 8,
+        "dex": 18,
+        "con": 12,
+        "int": 13,
+        "wis": 12,
+        "cha": 14
+      },
+      "mods": {
+        "str": -1,
+        "dex": 4,
+        "con": 1,
+        "int": 1,
+        "wis": 1,
+        "cha": 2
+      },
+      "saves": [
+        "dex",
+        "int"
+      ],
+      "save_bonus": {
+        "str": -1,
+        "dex": 6,
+        "con": 1,
+        "int": 3,
+        "wis": 1,
+        "cha": 2
+      },
+      "skills": {
+        "Acrobatics": 6,
+        "Deception": 4,
+        "Investigation": 3,
+        "Perception": 3,
+        "Sleight of Hand": 6,
+        "Stealth": 8
+      },
+      "expertise": [
+        "Stealth",
+        "Thieves' tools"
+      ],
+      "tools": {
+        "Thieves' tools": 8
+      },
+      "passive_perception": 13,
+      "attacks_per_action": 1,
+      "attacks": [
+        "Shortbow: +6 to hit, 1d6+4",
+        "Shortsword: +6 to hit, 1d6+4"
+      ],
+      "conditions": [],
+      "features": [
+        {
+          "name": "Sneak Attack",
+          "text": "Once per turn, +2d6 damage with a finesse or ranged weapon if you have advantage or an ally is within 5 ft of the target."
+        },
+        {
+          "name": "Expertise",
+          "text": "Double proficiency bonus on the chosen skills / thieves' tools."
+        },
+        {
+          "name": "Cunning Action",
+          "text": "Bonus action: Dash, Disengage, or Hide."
+        },
+        {
+          "name": "Fast Hands",
+          "text": "Cunning Action bonus action can also be Sleight of Hand, use thieves' tools, or Use an Object."
+        },
+        {
+          "name": "Second-Story Work",
+          "text": "Climbing costs no extra movement; running jumps add DEX mod feet."
+        }
+      ],
+      "limited_use": [],
+      "equipment": [
+        {
+          "name": "Shortbow",
+          "qty": 1
+        },
+        {
+          "name": "Arrows",
+          "qty": 20
+        },
+        {
+          "name": "Shortsword",
+          "qty": 1
+        },
+        {
+          "name": "Thieves' tools",
+          "qty": 1
+        },
+        {
+          "name": "Leather armor",
+          "qty": 1
+        }
+      ],
+      "single_use_items": [
+        {
+          "name": "Scroll of Feather Fall",
+          "charges": 1,
+          "max": 1,
+          "consumed_when": "read",
+          "expended": false
+        }
+      ],
+      "gold": 45,
+      "build": {
+        "from": "Rogue 3",
+        "to_level": 3,
+        "asi": [],
+        "subclass": "Thief",
+        "choices_source": "sample party defaults for the level-3 sheets (not the player's picks)",
+        "notes": []
+      }
+    },
+    {
+      "id": "cassian",
+      "name": "Cassian",
+      "pronouns": "he/him",
+      "class": "Cleric 3 (Life)",
+      "level": 3,
+      "prof": 2,
+      "hp": {
+        "cur": 24,
+        "max": 24,
+        "temp": 0
+      },
+      "ac": 18,
+      "ac_note": "chain mail 16 + shield 2",
+      "abilities": {
+        "str": 13,
+        "dex": 10,
+        "con": 14,
+        "int": 10,
+        "wis": 17,
+        "cha": 12
+      },
+      "mods": {
+        "str": 1,
+        "dex": 0,
+        "con": 2,
+        "int": 0,
+        "wis": 3,
+        "cha": 1
+      },
+      "saves": [
+        "wis",
+        "cha"
+      ],
+      "save_bonus": {
+        "str": 1,
+        "dex": 0,
+        "con": 2,
+        "int": 0,
+        "wis": 5,
+        "cha": 3
+      },
+      "skills": {
+        "Insight": 5,
+        "Medicine": 5,
+        "Persuasion": 3,
+        "Religion": 2
+      },
+      "expertise": [],
+      "tools": {},
+      "passive_perception": 13,
+      "attacks_per_action": 1,
+      "attacks": [
+        "Mace: +3 to hit, 1d6+1"
+      ],
+      "conditions": [],
+      "features": [
+        {
+          "name": "Spellcasting",
+          "text": "Wisdom casting. Prepares WIS mod + level spells; domain spells are always prepared."
+        },
+        {
+          "name": "Disciple of Life",
+          "text": "Healing spells of level 1+ heal an extra 2 + spell level HP."
+        },
+        {
+          "name": "Bonus Proficiency: heavy armor",
+          "text": "Proficient with heavy armor."
+        },
+        {
+          "name": "Channel Divinity",
+          "text": "Once per short or long rest (twice from level 6): Turn Undead, or the domain option."
+        },
+        {
+          "name": "Channel Divinity: Preserve Life",
+          "text": "Action: restore up to 5 x cleric level HP total, split among creatures within 30 ft, each no higher than half their max HP."
+        }
+      ],
+      "spellcasting": {
+        "ability": "wis",
+        "dc": 13,
+        "attack": 5,
+        "prepared_max": 6
+      },
+      "spell_slots": {
+        "1": {
+          "used": 0,
+          "max": 4
+        },
+        "2": {
+          "used": 0,
+          "max": 2
+        }
+      },
+      "cantrips": [
+        "Sacred Flame",
+        "Guidance",
+        "Spare the Dying"
+      ],
+      "spell_list": [
+        "Bane",
+        "Bless",
+        "Command",
+        "Create or Destroy Water",
+        "Cure Wounds",
+        "Detect Evil and Good",
+        "Detect Magic",
+        "Detect Poison and Disease",
+        "Guiding Bolt",
+        "Healing Word",
+        "Inflict Wounds",
+        "Protection from Evil and Good",
+        "Purify Food and Drink",
+        "Sanctuary",
+        "Shield of Faith",
+        "Aid",
+        "Augury",
+        "Calm Emotions",
+        "Enhance Ability",
+        "Hold Person",
+        "Lesser Restoration",
+        "Prayer of Healing",
+        "Silence",
+        "Spiritual Weapon",
+        "Warding Bond",
+        "Zone of Truth"
+      ],
+      "prepared_spells": [
+        "Bless",
+        "Cure Wounds",
+        "Lesser Restoration",
+        "Spiritual Weapon",
+        "Healing Word",
+        "Guiding Bolt",
+        "Shield of Faith",
+        "Sanctuary",
+        "Prayer of Healing",
+        "Aid"
+      ],
+      "limited_use": [
+        {
+          "name": "Channel Divinity",
+          "uses": 1,
+          "max": 1,
+          "recharge": "short"
+        }
+      ],
+      "equipment": [
+        {
+          "name": "Mace",
+          "qty": 1
+        },
+        {
+          "name": "Shield",
+          "qty": 1
+        },
+        {
+          "name": "Holy symbol",
+          "qty": 1
+        },
+        {
+          "name": "Chain mail",
+          "qty": 1
+        }
+      ],
+      "single_use_items": [],
+      "gold": 15,
+      "build": {
+        "from": "Cleric 3 (Life)",
+        "to_level": 3,
+        "asi": [],
+        "subclass": "Life",
+        "choices_source": "sample party defaults for the level-3 sheets (not the player's picks)",
+        "notes": []
+      }
+    },
+    {
+      "id": "ivo",
+      "name": "Ivo",
+      "pronouns": "he/him",
+      "class": "Wizard 3 (Evocation)",
+      "level": 3,
+      "prof": 2,
+      "hp": {
+        "cur": 17,
+        "max": 17,
+        "temp": 0
+      },
+      "ac": 12,
+      "ac_note": "no armor 10 + DEX +2",
+      "abilities": {
+        "str": 8,
+        "dex": 14,
+        "con": 13,
+        "int": 18,
+        "wis": 12,
+        "cha": 10
+      },
+      "mods": {
+        "str": -1,
+        "dex": 2,
+        "con": 1,
+        "int": 4,
+        "wis": 1,
+        "cha": 0
+      },
+      "saves": [
+        "int",
+        "wis"
+      ],
+      "save_bonus": {
+        "str": -1,
+        "dex": 2,
+        "con": 1,
+        "int": 6,
+        "wis": 3,
+        "cha": 0
+      },
+      "skills": {
+        "Arcana": 6,
+        "History": 6,
+        "Insight": 3,
+        "Investigation": 6
+      },
+      "expertise": [],
+      "tools": {},
+      "passive_perception": 11,
+      "attacks_per_action": 1,
+      "attacks": [
+        "Quarterstaff: +1 to hit, 1d6-1"
+      ],
+      "conditions": [],
+      "features": [
+        {
+          "name": "Spellcasting",
+          "text": "Intelligence casting from a spellbook. Prepares INT mod + level spells."
+        },
+        {
+          "name": "Evocation Savant",
+          "text": "Half cost and time to copy evocation spells into the spellbook."
+        },
+        {
+          "name": "Sculpt Spells",
+          "text": "When you cast an evocation spell, protect 1 + spell level creatures you can see from it."
+        },
+        {
+          "name": "Arcane Recovery",
+          "text": "Once per day on a short rest: recover slots totalling up to 2 levels, none of 6th level or higher."
+        }
+      ],
+      "spellcasting": {
+        "ability": "int",
+        "dc": 14,
+        "attack": 6,
+        "prepared_max": 7
+      },
+      "spell_slots": {
+        "1": {
+          "used": 0,
+          "max": 4
+        },
+        "2": {
+          "used": 0,
+          "max": 2
+        }
+      },
+      "cantrips": [
+        "Fire Bolt",
+        "Mage Hand",
+        "Prestidigitation"
+      ],
+      "spell_list": [
+        "Magic Missile",
+        "Shield",
+        "Detect Magic",
+        "Mage Armor",
+        "Burning Hands",
+        "Misty Step",
+        "Scorching Ray",
+        "Sleep",
+        "Thunderwave",
+        "Web"
+      ],
+      "prepared_spells": [
+        "Magic Missile",
+        "Shield",
+        "Detect Magic",
+        "Mage Armor",
+        "Misty Step",
+        "Scorching Ray",
+        "Thunderwave"
+      ],
+      "limited_use": [
+        {
+          "name": "Arcane Recovery",
+          "uses": 1,
+          "max": 1,
+          "recharge": "long"
+        }
+      ],
+      "equipment": [
+        {
+          "name": "Quarterstaff",
+          "qty": 1
+        },
+        {
+          "name": "Spellbook",
+          "qty": 1
+        }
+      ],
+      "single_use_items": [],
+      "gold": 30,
+      "build": {
+        "from": "Wizard 3 (Evocation)",
+        "to_level": 3,
+        "asi": [],
+        "subclass": "Evocation",
+        "choices_source": "sample party defaults for the level-3 sheets (not the player's picks)",
+        "notes": []
+      }
+    }
+  ],
+  "party_shared": {
+    "gold": 120,
+    "supplies": {
+      "rations": 12,
+      "water_days": 4,
+      "torches": 6
+    },
+    "mounts": [
+      {
+        "name": "Biscuit",
+        "type": "mule",
+        "carrying": [
+          "tent",
+          "rope 50 ft"
+        ]
+      }
+    ],
+    "formation": {
+      "front": [
+        "bram",
+        "nessa"
+      ],
+      "rear": [
+        "cassian",
+        "ivo"
+      ]
+    }
+  }
+}

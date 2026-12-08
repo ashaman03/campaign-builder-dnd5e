@@ -1,0 +1,10 @@
+OLD (0.2.0): 6 Dire Wolf + 2 Wolf arrive together, flee rules [unarmoured]: rounds 2.2, party HP lost 34%, someone dropped 41%, someone died 3%, party wiped 0.0%, wolves killed 6.0/8
+OLD (0.2.0): 6 Dire Wolf + 2 Wolf arrive together, flee rules [armoured]: rounds 2.1, party HP lost 24%, someone dropped 14%, someone died 0%, party wiped 0.0%, wolves killed 6.2/8
+STAGED, same XP: 6 Dire Wolf + 2 Wolf, 3 groups, no flee until the alpha dies [unarmoured]: rounds 5.8, party HP lost 60%, someone dropped 74%, someone died 9%, party wiped 9.2%, wolves killed 7.7/8
+STAGED, same XP: 6 Dire Wolf + 2 Wolf, 3 groups, no flee until the alpha dies [armoured]: rounds 4.9, party HP lost 43%, someone dropped 64%, someone died 2%, party wiped 0.9%, wolves killed 8.0/8
+NEW (0.2.1): 7 Dire Wolf (1 alpha) + 2 Wolf, groups 4/2/3, no flee until the alpha dies [unarmoured]: rounds 5.8, party HP lost 62%, someone dropped 72%, someone died 12%, party wiped 15.1%, wolves killed 7.7/9
+NEW (0.2.1): 7 Dire Wolf (1 alpha) + 2 Wolf, groups 4/2/3, no flee until the alpha dies [armoured]: rounds 4.8, party HP lost 45%, someone dropped 61%, someone died 3%, party wiped 2.9%, wolves killed 8.2/9
+TOO HARD (rejected): 8 Dire Wolf (1 alpha) + 2 Wolf [unarmoured]: rounds 7.6, party HP lost 77%, someone dropped 96%, someone died 20%, party wiped 37.1%, wolves killed 7.0/10
+TOO HARD (rejected): 8 Dire Wolf (1 alpha) + 2 Wolf [armoured]: rounds 5.9, party HP lost 59%, someone dropped 93%, someone died 15%, party wiped 11.0%, wolves killed 8.0/10
+MILDER (rejected): 6 Dire Wolf (1 alpha) + 2 Wolf, groups 4/2/2 [unarmoured]: rounds 5.4, party HP lost 57%, someone dropped 71%, someone died 5%, party wiped 6.6%, wolves killed 7.4/8
+MILDER (rejected): 6 Dire Wolf (1 alpha) + 2 Wolf, groups 4/2/2 [armoured]: rounds 4.8, party HP lost 42%, someone dropped 61%, someone died 1%, party wiped 1.0%, wolves killed 7.6/8

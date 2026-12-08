@@ -1,0 +1,11 @@
+{"npcs": [
+  {"id": "NPC-031", "name": "Maren Oakhollow", "gender": "female", "pronouns": "she/her", "role": "grove-keeper",
+   "stat_ref": "commoner (SRD)", "location": "Marlow Crossing, the Tollhouse inn", "alive": true, "stance": "worried, asks for help",
+   "secret": "Knows the grove was planted around an old warding shrine; does not know the stones are gone."},
+  {"id": "NPC-034", "name": "Tobias Rennick", "gender": "male", "pronouns": "he/him", "role": "toll-warden",
+   "stat_ref": "guard (SRD)", "location": "Marlow Crossing, the toll gate", "alive": true, "stance": "brusque, obstructive",
+   "secret": "Sold the shrine's six warding stones as building stone last autumn. Changes sides in card 03 when confronted with the toll-seal marks."},
+  {"id": "NPC-036", "name": "Orla Finch", "gender": "female", "pronouns": "she/her", "role": "innkeeper of the Tollhouse inn",
+   "stat_ref": "commoner (SRD)", "location": "Marlow Crossing, the Tollhouse inn", "alive": true, "stance": "friendly, gossipy",
+   "secret": "Bought two of the warding stones for her new hearth; will give them up freely."}
+]}

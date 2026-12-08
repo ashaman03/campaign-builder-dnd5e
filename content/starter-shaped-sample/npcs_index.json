@@ -1,0 +1,3 @@
+{"Maren Voss": {"canon_id": "NPC-010", "pronoun": "she", "alive": true, "place": "Greywater Landing", "title": "ferry-keeper", "known": "trusts the party and ferries them free"},
+ "Tobin Hale": {"canon_id": "NPC-011", "pronoun": "he", "alive": false, "place": "Greywater Landing", "title": "toll captain", "known": "fell at the toll gate defending the town"},
+ "Sister Ilsa": {"canon_id": "NPC-012", "pronoun": "she", "alive": true, "place": "Ashen Abbey", "title": "abbess", "known": "not yet met"}}

@@ -1,0 +1,5 @@
+{"party": [{"name": "Bram", "level": 4, "current_class": "Fighter 4 (Champion)"}, {"name": "Nessa", "level": 4, "current_class": "Rogue 4 (Thief)"},
+           {"name": "Cassian", "level": 4, "current_class": "Cleric 4 (Life)"}, {"name": "Ivo", "level": 4, "current_class": "Wizard 4 (Evocation)"}],
+ "location": "Greywater Landing", "today": 6,
+ "items": [{"name": "Lamp of Saint Corvane", "rarity": "very rare", "owner": "Cassian"}, {"name": "rope", "rarity": "common", "owner": "Ivo"}],
+ "open_threads": [{"id": "T1", "text": "Find out who is tolling the river fever", "type": "main"}]}

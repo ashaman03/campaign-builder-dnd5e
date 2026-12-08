@@ -1,0 +1,137 @@
+{
+  "_source": "sample party defaults (not the player's picks; the builder shows them for an OK)",
+  "bram": {
+    "subclass": "Champion",
+    "skills": [
+      "Athletics",
+      "Perception"
+    ],
+    "background_skills": [
+      "Intimidation",
+      "Survival"
+    ],
+    "asi": [
+      {
+        "level": 4,
+        "increase": {
+          "str": 2
+        }
+      }
+    ]
+  },
+  "nessa": {
+    "subclass": "Thief",
+    "skills": [
+      "Stealth",
+      "Perception",
+      "Sleight of Hand",
+      "Acrobatics"
+    ],
+    "background_skills": [
+      "Deception",
+      "Investigation"
+    ],
+    "expertise": [
+      "Stealth",
+      "Thieves' tools"
+    ],
+    "asi": [
+      {
+        "level": 4,
+        "increase": {
+          "dex": 2
+        }
+      }
+    ]
+  },
+  "cassian": {
+    "subclass": "Life",
+    "skills": [
+      "Medicine",
+      "Religion"
+    ],
+    "background_skills": [
+      "Insight",
+      "Persuasion"
+    ],
+    "asi": [
+      {
+        "level": 4,
+        "increase": {
+          "wis": 2
+        }
+      }
+    ],
+    "armor": "Chain mail",
+    "cantrips": [
+      "Sacred Flame",
+      "Guidance",
+      "Spare the Dying",
+      "Light"
+    ],
+    "prepared": [
+      "Healing Word",
+      "Guiding Bolt",
+      "Shield of Faith",
+      "Sanctuary",
+      "Prayer of Healing",
+      "Aid",
+      "Spirit Guardians",
+      "Dispel Magic",
+      "Mass Healing Word"
+    ]
+  },
+  "ivo": {
+    "subclass": "Evocation",
+    "skills": [
+      "Arcana",
+      "History"
+    ],
+    "background_skills": [
+      "Investigation",
+      "Insight"
+    ],
+    "asi": [
+      {
+        "level": 4,
+        "increase": {
+          "int": 2
+        }
+      }
+    ],
+    "cantrips": [
+      "Fire Bolt",
+      "Mage Hand",
+      "Prestidigitation",
+      "Ray of Frost"
+    ],
+    "prepared": [
+      "Magic Missile",
+      "Shield",
+      "Detect Magic",
+      "Mage Armor",
+      "Misty Step",
+      "Scorching Ray",
+      "Fireball",
+      "Counterspell",
+      "Thunderwave",
+      "Web"
+    ],
+    "spellbook": [
+      "Magic Missile",
+      "Shield",
+      "Detect Magic",
+      "Mage Armor",
+      "Burning Hands",
+      "Misty Step",
+      "Scorching Ray",
+      "Sleep",
+      "Thunderwave",
+      "Web",
+      "Fireball",
+      "Counterspell",
+      "Invisibility",
+      "Lightning Bolt"
+    ]
+  }
+}
