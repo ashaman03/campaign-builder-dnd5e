@@ -47,7 +47,7 @@ UNRELATED_SHARE = 25.0
 UNRELATED_CHAT = 150
 MID_HANDOFF_MESSAGES = 350
 HARD_BYTES = 50 * 1024 * 1024
-NAME_PREFIX = "Campaign Builder for D&D 5e - "  # 0.2.6 (player request): trademark-safe fan-tool form; "&" in display names only
+NAME_PREFIX = "Campaign Builder for D&D 5e - "  # 0.2.6 (the owner 9:52 PM): trademark-safe fan-tool form; "&" in display names only
 MAX_TITLE = 40
 OPTIONS = ("fresh", "party", "universe")
 PREF_IDS = ["experience", "who_rolls", "dice_companion", "address", "hard_lines", "fight_pacing", "card_testing", "narration", "bookkeeping",
@@ -457,8 +457,8 @@ def handoff_files(root):
     P = paths(root)
     files = ["builder/lifecycle.json", "builder/interview.json", "builder/plan.md", "builder/canon/npc_registry.json", "shared/state.json", "settings.json",
              "builder/new_builder/startup.md"]
-    files += [str(f.relative_to(root)) for f in sorted(P["cards"].glob("card_*.md"))]
-    files += [str(f.relative_to(root)) for f in sorted(P["sealed"].glob("card_*.md"))]
+    files += [str(f.relative_to(root)) for f in sorted(P["cards"].glob("card_[0-9][0-9].md"))]
+    files += [str(f.relative_to(root)) for f in sorted(P["sealed"].glob("card_[0-9][0-9].md"))]
     files += [str(f.relative_to(root)) for f in sorted(P["handoffs"].glob("handoff_*.json"))]
     files += [str(f.relative_to(root)) for f in P["supplies_pinned"].glob("*/manifest.json")]
     for opt in ("shared/lore.json", "builder/lore_sealed.json", "shared/rules_profile.json", "shared/rules_profile.md"):

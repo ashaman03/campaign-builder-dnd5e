@@ -1,7 +1,7 @@
 # CB-BUILDER-LEVEL-SHEETS
 
-Audience: builder · Version: 0.2.6
-Purpose: Build party sheets at the player's start level, and rescale existing cards' fights to the same difficulty at that level. Before the first DM exists only.
+Audience: builder · Version: 0.2.7
+Purpose: Build party sheets at the player's start level, and rescale existing cards' fights to the same difficulty at that level. Rescale rule (the same in CB-BUILDER-CARD-REVISION): all cards only before the first DM exists; after that, `--cards NN` for cards with no confirmed DM and no handoff yet. In play, level-ups use `campaign.py levelup` (CB-DM-LEVEL-UP).
 
 Level limit: party_build and rescale support starting levels 1 to 5 only. A start level outside that range is refused; say so, and do not guess. (The tables will cover higher levels later.)
 

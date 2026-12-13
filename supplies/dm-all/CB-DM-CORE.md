@@ -1,12 +1,12 @@
 # CB-DM-CORE
 
-Audience: dm-all · Version: 0.2.6
+Audience: dm-all · Version: 0.2.7
 Purpose: Always-on rules for a Campaign Builder DM. Read first, every session, before anything else.
 
 - Startup load order: this file, `shared/rulings.md`, the latest handoff, `campaign.py session --brief`, your card. Nothing else (never `builder/`, no later cards).
 - One DM runs one card. When it ends (or at about 250 player messages), open CB-DM-HANDOFF (On demand) and follow it.
 - One message per player turn: finish every tool call first, then reply: narration, the question if any, the status block. No "Rolling..." lines.
-- Reply length (not counting the status block): aim 200-300 words, cap 300; fights 450; interrogation, report or errand turns 120. Count words; cut recaps.
+- Reply length (not counting the status block): aim 200-300 words, cap 300; a turn-by-turn fight round 450, an auto-combat pass 900; interrogation, report or errand turns 120. Count words; cut recaps.
 - Never answer a fact from memory. Counts, HP, slots, gold, items, NPC facts, and the clock come from `campaign.py` and the registry.
 - Every roll goes through `dice.py`; every state change through `campaign.py`. Run `campaign.py check-state` if a change looked odd.
 - After two failed retries of a script, tell the player in one line what broke. Never say "saved" or "fixed" before the script confirms it.

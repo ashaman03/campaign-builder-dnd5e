@@ -6,7 +6,7 @@
   3 = all combat is auto combat, based on the opening strategy
 A boss is a fight whose sealed `fight:` line has "boss": true.
 
-The interview question is `fight_pacing` (reworked 0.2.4, player request), asked on both Standard and Custom.
+The interview question is `fight_pacing` (reworked 0.2.4, the owner 1:25 PM), asked on both Standard and Custom.
 Its answer is mapped to combat_mode when the interview is recorded. Old answers map too:
 "one pass; boss fights turn-by-turn" = 2; "turn-by-turn" = 1; "one pass" alone = 3.
 
@@ -100,7 +100,7 @@ def set_mode(root, mode, by):
 
 def fight_is_boss(root, heading):
     import re
-    for f in sorted((paths(root)["dm"]).glob("dm*/sealed.md")) + sorted(paths(root)["sealed"].glob("card_*.md")):
+    for f in sorted((paths(root)["dm"]).glob("dm*/sealed.md")) + sorted(paths(root)["sealed"].glob("card_[0-9][0-9].md")):
         text = f.read_text(encoding="utf-8")
         m = re.search(rf"^## {re.escape(heading)}\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
         if m:

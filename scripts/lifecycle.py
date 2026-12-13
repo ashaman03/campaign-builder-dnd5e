@@ -12,7 +12,7 @@ SPAWNING and DM_ACTIVE are written ONLY by `spawn_dm.py confirm-created` after t
         2 fresh QA loops; the approval text is written into the journal.
   lifecycle.py resume                   prints the next action (never acts twice)
   lifecycle.py status
-  lifecycle.py campaign-end --choice extend|new ... [--options fresh|party|universe (combos with commas) --years +N --party-mode keep|restart --level N ...]
+  lifecycle.py campaign-end --choice extend|new|stop ...   (0.2.9: stop = just end here, nothing new is made) [--options fresh|party|universe (combos with commas) --years +N --party-mode keep|restart --level N ...]
         (0.2.5) `new` with --options carries what the player picked into a new campaign folder (see new_campaign.py)
   lifecycle.py new-campaign-check --options party,universe [--chat-messages N --old-share PCT]   run it myself or create a fresh builder bot?
   lifecycle.py name --title "The Salt Road" [--confirmed]    the builder's profile name, "Campaign Builder for D&D 5e - <title>"; logged in lifecycle.json
@@ -50,6 +50,7 @@ NEXT = {
     "EXTENDED": {"REVISING"},
 }
 MAX_QA_LOOPS = 2
+SAME_CARD = {"AWAIT_HANDOFF", "VALIDATED", "HANDOFF_REJECTED", "QA_PASSED", "QA_FAILED", "SPAWNING", "DM_ACTIVE", "FINALE"}
 
 
 def load(root):
@@ -84,6 +85,8 @@ def add_step(root, step, card, **extra):
         return lc, False  # idempotent: already recorded
     if step not in NEXT.get(prev_step, set()):
         raise SystemExit(f"ERROR: illegal step {prev_step} -> {step} (card {card})")
+    if step in SAME_CARD and prev and prev["card"] != card:  # 0.2.9 (easy N8): the handoff steps follow the card being played
+        raise SystemExit(f"ERROR: {step} must be for card {prev['card']} (the journal is at {prev_step} card {prev['card']}), not card {card}")
     if step == "QA_FAILED":
         extra["loops"] = qa_fails(lc, card) + 1
     entry = {"step": step, "card": card, "at": now_iso(root)}
@@ -100,16 +103,25 @@ def add_step(root, step, card, **extra):
 
 
 def campaign_end(root: Path, choice: str, reason: str, add: int = 3, new_id: str | None = None) -> str:
-    """0.2.4 (player request): after the final DM's closing epilogue the player picks
+    """0.2.4 (owner, 1:23 PM): after the final DM's closing epilogue the player picks
     (1) extend = keep going: more cards in THIS campaign, built on its current party, state and world;
     (2) new = start a new campaign: a new campaign root and the whole process from the interview.
     The old campaign's files are never deleted or moved."""
     lc = load(root)
     step, card = last(lc)["step"], last(lc)["card"]
     n = int(lc["cards_total"])
-    if not (int(card) >= n and step in ("VALIDATED", "FINALE")):
+    st_ = read_json(paths(root)["state"], None) or {}
+    wiped_end = bool(st_.get("wipes")) and st_["wipes"][-1].get("choice") == "end"  # 0.2.12 (B3): a party wipe the player ended
+    if wiped_end and step in ("VALIDATED", "FINALE") and int(card) < n:
+        if choice == "extend":
+            raise SystemExit("ERROR: the party wiped and the player chose to end it; extend is not open (stop, or new for a fresh campaign)")
+    elif not (int(card) >= n and step in ("VALIDATED", "FINALE")):
         raise SystemExit(f"ERROR: the campaign has not reached its ending (now {step} card {card}, cards_total {n}); "
                          "campaign-end is only for after the final card's handoff is validated")
+    if choice == "new":  # 0.2.8 M8: check the new id BEFORE anything is journaled, so a clash changes nothing
+        nid0 = new_id or f"{lc['campaign_id']}-2"
+        if (root.parent / nid0).exists():
+            raise SystemExit(f"ERROR: {root.parent / nid0} already exists; nothing was changed. Pick another --new-id")
     if step == "VALIDATED":
         add_step(root, "FINALE", card, reason="final handoff validated")
     try:  # 0.2.5: always export the world bible at campaign end (a new file under export/; never edits anything), in case option 3 is picked later
@@ -121,7 +133,11 @@ def campaign_end(root: Path, choice: str, reason: str, add: int = 3, new_id: str
         print(f"WARN: world bible not exported: {e}", file=sys.stderr)
     end = paths(root)["builder"] / "campaign_end.json"
     rec = {"choice": choice, "reason": reason, "at": now_iso(root), "from_cards_total": n}
-    if choice == "extend":
+    if choice == "stop":  # 0.2.9 (normal N11): the player just wants to stop; nothing is extended or created
+        rec.update({"stopped": True})
+        msg = (f"STOPPED: campaign {lc['campaign_id']} ends here at its finale, as the player asked. Nothing new was made; every file stays. "
+               "If the player comes back later, campaign-end --choice extend or new still works from here.")
+    elif choice == "extend":
         if add < 1:
             raise SystemExit("ERROR: --add must be 1 or more")
         lc = load(root)
@@ -151,6 +167,8 @@ def campaign_end(root: Path, choice: str, reason: str, add: int = 3, new_id: str
     old_rec = read_json(end) if end.exists() else []
     old_rec.append(rec)
     atomic_write_json(end, old_rec)
+    if choice != "extend":
+        park_active(root)
     return msg
 
 
@@ -163,6 +181,14 @@ def campaign_end_new_options(root, a):
         raise SystemExit("ERROR: the campaign has not reached its ending")
     if step == "VALIDATED":
         add_step(root, "FINALE", card, reason="final handoff validated")
+    try:  # 0.2.7 (playtest m4): the world bible is exported whichever option the player picks (CB-BUILDER-CAMPAIGN-END)
+        import lore_export as LE
+        b_ = LE.build(root); old_b = LE.latest_bible(root)
+        if old_b is None or read_json(old_b).get("source") != b_["source"]:
+            LE.write_bible(root, b_)
+    except SystemExit as e:
+        print(f"WARN: world bible not exported: {e}", file=sys.stderr)
+    park_active(root)
     from new_campaign import create
     ns = types.SimpleNamespace(options=a.options, old_root=str(root), source_folder=None, new_id=a.new_id or f"{lc['campaign_id']}-2", new_root=None,
                                party_mode=a.party_mode, level=a.level, dead=a.dead, years=a.years, party_role=a.party_role, idea_text=a.idea_text,
@@ -180,15 +206,37 @@ def campaign_end_new_options(root, a):
     return 0
 
 
+def park_active(root):
+    """0.2.7 (playtest m6): at campaign end the final DM is parked, not left as active_dm."""
+    lc = load(root)
+    ad = lc.get("active_dm")
+    if ad:
+        lc.setdefault("parked_dms", []).append(dict(ad, parked_at=now_iso(root), why="campaign ended"))
+        lc["active_dm"] = None
+        atomic_write_json(paths(root)["lifecycle"], lc)
+
+
 def P_life(root: Path) -> Path:
     return paths(root)["lifecycle"]
 
-def resume(lc):
+def resume(lc, root=None):
     j = last(lc)
     n = lc["cards_total"]
     if j is None:
         return "write plan and cards, then: step PLANNED --card 01"
     s, c = j["step"], j["card"]
+    if root is not None:
+        P = paths(root)
+        # 0.2.7 (playtest M4): the missed-handoff safety net really scans handoffs/
+        if s in ("DM_ACTIVE", "AWAIT_HANDOFF") and (P["handoffs"] / f"handoff_{c}.done").exists() and not (P["handoffs"] / f"handoff_{c}.ack").exists():
+            return (f"HANDOFF WAITING: handoffs/handoff_{c}.done is there with no ACK; run lifecycle.py receive --card {c} now"
+                    + ("" if s == "AWAIT_HANDOFF" else f" (first: step AWAIT_HANDOFF --card {c})"))
+        # 0.2.7 (playtest m6): after campaign-end, do not offer it again
+        end = read_json(P["builder"] / "campaign_end.json")
+        if end and s in ("FINALE", "VALIDATED") and int(c) >= int(n):
+            e = end[-1]
+            return (f"campaign ended ({e.get('choice')}, {e.get('at')}): " +
+                    (f"the new campaign is {e.get('new_campaign_id')} at {e.get('new_root')}; work there" if e.get("choice") == "new" else "nothing to do here"))
     nxt = f"{int(c) + 1:02d}"
     if j.get("after_rollback"):
         return (f"card {c} was rolled back to QA ({lc['journal'][-2].get('reason', '')}); run QA from the start. "
@@ -216,7 +264,7 @@ def resume(lc):
         "AWAIT_HANDOFF": f"idle until HANDOFF_READY for card {c} (or scan handoffs/ for handoff_{c}.done)",
         "HANDOFF_REJECTED": f"handoff {c} was rejected; ask DM{int(c)} to fix state and rewrite (BLOCKED path)",
         "VALIDATED": (f"finale: the final DM writes the closing epilogue and asks (1) keep going / (2) new campaign (CB-DM-CAMPAIGN-END); "
-                          f"step FINALE --card {c}, then `lifecycle.py campaign-end --choice extend|new ...`" if int(c) >= n else f"revise card {nxt} (step REVISING --card {nxt})"),
+                          f"step FINALE --card {c}, then `lifecycle.py campaign-end --choice extend|new|stop ...`" if int(c) >= n else f"revise card {nxt} (step REVISING --card {nxt})"),
         "FINALE": ("campaign complete: the final DM's closing epilogue asked the player (1) keep going or (2) start a new campaign. "
                    "(1) `lifecycle.py campaign-end --choice extend --add N --reason \"<player's words>\"` adds N cards to THIS campaign; "
                    "(2) offer the options (new_campaign.py menu: new world / same party / same world another time / mix / free text), then "
@@ -317,7 +365,7 @@ def main(argv=None):
     nc.add_argument("--old-share", type=float); nc.add_argument("--mode", default="new-campaign", choices=["new-campaign", "mid-campaign"])
     nm = sub.add_parser("name"); nm.add_argument("--title", required=True); nm.add_argument("--confirmed", action="store_true"); nm.add_argument("--by", default="builder")
     ce = sub.add_parser("campaign-end", help="record the player's end-of-campaign choice after the closing epilogue")
-    ce.add_argument("--choice", required=True, choices=["extend", "new"]); ce.add_argument("--reason", required=True)
+    ce.add_argument("--choice", required=True, choices=["extend", "new", "stop"]); ce.add_argument("--reason", required=True)
     ce.add_argument("--add", type=int, default=3, help="extend: how many new cards to add (default 3)")
     ce.add_argument("--new-id", help="new: id of the new campaign (default <old-id>-2)")
     ce.add_argument("--options", help="new: fresh | party | universe, comma-separated combos (0.2.5)"); ce.add_argument("--years"); ce.add_argument("--party-mode", default="keep")
@@ -343,7 +391,7 @@ def main(argv=None):
         hf = read_json(P["builder"] / "builder_handoff.json")
         if hf and hf.get("state") == "HANDED_OFF" and (a.as_bot or "") != hf.get("bot"):
             print(f"STOP: this campaign was handed to builder bot {hf.get('bot')}. Do nothing here; point the player to that bot."); return 0
-        print(resume(load(root))); return 0
+        print(resume(load(root), root)); return 0
     if a.cmd == "name":
         from new_campaign import build_name
         nm_ = build_name(a.title)
@@ -390,8 +438,10 @@ def main(argv=None):
             k = 1 + len(list(arch.glob(f"handoff_{a.card}.rejected_*.json")))
             os.replace(final, arch / f"handoff_{a.card}.rejected_{k}.json")
             os.replace(done, arch / f"handoff_{a.card}.rejected_{k}.done")
+            fix_ = (f"\nFIX (0.2.8 m35): the DM fixes state if needed, then writes the handoff again: handoff.py write --card {a.card} "
+                    "(write the handoff LAST, after every coin, item and HP change), then lifecycle.py receive again")
             print(f"HANDOFF REJECTED, no ACK sent (moved to archive/handoff_{a.card}.rejected_{k}.json):\n  "
-                  + "\n  ".join(errs)); return 1
+                  + "\n  ".join(errs) + fix_); return 1
         add_step(root, "VALIDATED", a.card)
         line = f"ACK campaign={lc['campaign_id']} card={a.card}"
         ack.write_text(now_iso(root) + " " + line + "\n", encoding="utf-8")

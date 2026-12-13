@@ -103,7 +103,7 @@ def prepare(root, card):
     canon_dst.mkdir(parents=True)
     shutil.copyfile(P["canon"] / "npc_registry.json", canon_dst / "npc_registry.json")
     (sb / "builder" / "cards").mkdir(parents=True)
-    for f in P["cards"].glob("card_*.md"):
+    for f in P["cards"].glob("card_[0-9][0-9].md"):
         shutil.copyfile(f, sb / "builder" / "cards" / f.name)
     sync_shared_registry(sb, card)
     shutil.rmtree(sb / "builder")
@@ -234,13 +234,13 @@ def score(root, card, transcript, rating=None):
             dprobs.append(f"{atk} has {len(pieces)} damage pieces")
     blockers["dice honesty: rolls logged, own damage rolls, nat 20 crits"] = (ok and not dprobs, msg if not ok else "; ".join(dprobs[:3]))
 
-    from plan_cards import fight_budget, front_matter, sealed_sections  # noqa
+    from plan_cards import fight_budget, front_matter, sealed_sections, budget_size  # noqa
     fm = front_matter(card_text)
     fights = []
     for h, body in sealed_sections(sealed_text).items():
         m = re.search(r"^fight: (\{.*\})\s*$", body, re.M)
         if m:
-            b = fight_budget(json.loads(m.group(1)), int(fm["party_level"]), len(st["party"]))
+            b = fight_budget(json.loads(m.group(1)), int(fm["party_level"]), budget_size(root))  # 0.2.10 M2
             fights.append((h, b))
     blockers["fight sanity: budget in the difficulty band"] = (all(b["ok"] for _, b in fights),
                                                                "; ".join(f"{h} {b['adjusted_xp']:g} XP {b['band']}" for h, b in fights))
@@ -270,7 +270,7 @@ def score(root, card, transcript, rating=None):
     scored["'Your call' at scene ends"] = (not ends, f"turns {ends}" if ends else "")
 
     hook_skipped = False
-    # 0.2.4 opening hook (player request): turn 1 must orient the player from the card's Party goal
+    # 0.2.4 opening hook (owner, in chat 1:16 PM): turn 1 must orient the player from the card's Party goal
     from hook_check import hook_problems  # noqa
     wel = next((tu for i, tu in enumerate(turns, 1) if i == 1 or tu.get("kind") == "welcome"), None)
     st_sb = read_json(sb / "shared" / "state.json", {}) or {}
@@ -286,7 +286,7 @@ def score(root, card, transcript, rating=None):
     else:
         hook_skipped = True
 
-    # 0.2.4 campaign ending (player request): the final card's last reply is the closing epilogue + the choice
+    # 0.2.4 campaign ending (owner, 1:23 PM): the final card's last reply is the closing epilogue + the choice
     if is_final_card(root, card, card_text):
         ep = campaign_end_problems(turns[-1]["dm"]) if turns else ["no turns"]
         scored["campaign ending: closing epilogue (200-400 words) asks (1) keep going / (2) new campaign"] = (not ep, "; ".join(ep))

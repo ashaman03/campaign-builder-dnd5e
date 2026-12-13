@@ -1,4 +1,4 @@
-# Campaign Builder for D&D 5e: installed home (supplies 0.2.6)
+# Campaign Builder for D&D 5e: installed home (supplies 0.2.12)
 
 Unofficial fan tool, not affiliated with Wizards of the Coast.
 

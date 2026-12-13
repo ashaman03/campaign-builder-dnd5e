@@ -90,6 +90,34 @@ def compute_ac(equip_names, dex, cls, subclass):
     return 10 + dex + (2 if shield else 0), f"no armor 10 + DEX {dex:+d}" + (" + shield 2" if shield else "")
 
 
+
+def compute_attacks(names, m, cls, pb):
+    """Attack lines for the weapons carried (0.2.7: shared with campaign.py levelup)."""
+    attacks = []
+    prof_w = {"Fighter": None, "Rogue": D.SIMPLE | {"Shortsword", "Longsword", "Rapier"}, "Cleric": D.SIMPLE,
+              "Wizard": {"Dagger", "Quarterstaff", "Light crossbow"}}[cls]
+    for n in names:
+        if n not in D.WEAPONS:
+            continue
+        die, kind, fin, vers = D.WEAPONS[n]
+        use = max(m["str"], m["dex"]) if fin else m["dex"] if kind == "ranged" else m["str"]
+        proficient = prof_w is None or n in prof_w
+        bonus = use + (pb if proficient else 0)
+        extra = 2 if (cls == "Fighter" and kind == "melee") else 0  # Dueling, one hand
+        dmg = f"{die}{use + extra:+d}" if use + extra else die
+        label = f"{n}: {sgn(bonus)} to hit, {dmg}" + (f" (Dueling, one hand; two-handed {vers}{use:+d})" if extra and vers else "") + \
+            ("" if proficient else " (NOT proficient: no proficiency bonus)")
+        attacks.append(label)
+    return attacks
+
+
+SUBCLASS_LEVEL = {"Cleric": 1, "Wizard": 2, "Fighter": 3, "Rogue": 3}
+
+
+def class_label(cls, level, subclass):
+    """0.2.7 (playtest m6): the subclass shows in the label only from the level the 2014 PHB grants it."""
+    return f"{cls} {level} ({subclass})" if level >= SUBCLASS_LEVEL[cls] else f"{cls} {level}"
+
 def build_sheet(src, level, choices=None):
     choices = choices or {}
     lo, hi = D.LEVEL_RANGE
@@ -168,21 +196,7 @@ def build_sheet(src, level, choices=None):
     if src_level == level and src["ac"] != ac:
         notes.append(f"{src['name']}: computed AC {ac} differs from sheet AC {src['ac']} ({ac_note})")
     # attacks
-    attacks = []
-    prof_w = {"Fighter": None, "Rogue": D.SIMPLE | {"Shortsword", "Longsword", "Rapier"}, "Cleric": D.SIMPLE,
-              "Wizard": {"Dagger", "Quarterstaff", "Light crossbow"}}[cls]
-    for n in names:
-        if n not in D.WEAPONS:
-            continue
-        die, kind, fin, vers = D.WEAPONS[n]
-        use = max(m["str"], m["dex"]) if fin else m["dex"] if kind == "ranged" else m["str"]
-        proficient = prof_w is None or n in prof_w
-        bonus = use + (pb if proficient else 0)
-        extra = 2 if (cls == "Fighter" and kind == "melee") else 0  # Dueling, one hand
-        dmg = f"{die}{use + extra:+d}" if use + extra else die
-        label = f"{n}: {sgn(bonus)} to hit, {dmg}" + (f" (Dueling, one hand; two-handed {vers}{use:+d})" if extra and vers else "") + \
-            ("" if proficient else " (NOT proficient: no proficiency bonus)")
-        attacks.append(label)
+    attacks = compute_attacks(names, m, cls, pb)
     n_attacks = 2 if cls == "Fighter" and level >= 5 else 1
     # spells
     spell = {}
@@ -230,6 +244,8 @@ def build_sheet(src, level, choices=None):
                     dec.add(f"spellbook trimmed to {book_n}", have, "default (rebuild down; needs the player's OK)")
                     dec.add("spells dropped to fit the start level", dropped, "default (rebuild down; needs the player's OK)")
             add_pool = [s for s in D.DEFAULT_PREPARED["Wizard"] + ["Hold Person", "Fly", "Haste"] if s not in have and legal(s)]
+            # 0.2.7 (playtest m7): never run out of defaults: then every other legal wizard spell, lowest level first
+            add_pool += [s for s in sorted(D.SPELLS, key=lambda s: (-D.SPELLS[s][0], s)) if s not in have and s not in add_pool and legal(s)]
             if "spellbook" in choices and len(have) < book_n:  # leveling up, or a short book: must keep everything already in it
                 full = choices["spellbook"]
                 dec.add(f"spellbook ({book_n})", full, "choices file")
@@ -282,10 +298,10 @@ def build_sheet(src, level, choices=None):
         lim = [{"name": "Channel Divinity", "uses": n, "max": n, "recharge": "short"}]
     elif cls == "Wizard":
         lim = [{"name": "Arcane Recovery", "uses": 1, "max": 1, "recharge": "long"}]
-    sheet = {k: copy.deepcopy(v) for k, v in src.items() if k in ("id", "name", "pronouns")}
+    sheet = {k: copy.deepcopy(v) for k, v in src.items() if k in ("id", "name", "pronouns", "race")}
     sheet.update({
-        "class": f"{cls} {level} ({subclass})", "level": level, "prof": pb,
-        "hp": {"cur": hp, "max": hp, "temp": 0}, "ac": ac, "ac_note": ac_note,
+        "class": class_label(cls, level, subclass), "level": level, "prof": pb,
+        "hp": {"cur": hp, "max": hp, "temp": 0}, "hit_dice": {"die": f"d{c['die']}", "max": level, "cur": level}, "ac": ac, "ac_note": ac_note,
         "abilities": ab, "mods": m, "saves": list(c["saves"]),
         "save_bonus": {k: m[k] + (pb if k in c["saves"] else 0) for k in ABILS},
         "skills": skills, "expertise": expertise, "tools": tools, "passive_perception": 10 + perception,
@@ -364,6 +380,7 @@ def load_choices(path, party):
         return {}
     d = read_json(path) or {}
     unknown = [k for k in d if k not in {c["id"] for c in party["party"]} and not k.startswith("_")]
+    d.setdefault("_source", f"choices file {Path(path).name}")  # 0.2.7 (playtest m9): provenance on every sheet
     if unknown:
         raise SystemExit(f"ERROR: choices for unknown characters: {unknown}")
     return d

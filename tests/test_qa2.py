@@ -273,11 +273,11 @@ class ExtraLoopTests(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("--extra-loop", r.stderr)
             out = run("lifecycle.py", "rollback", "--to", "QA", "--card", "01", "--reason", "fixes made",
-                      "--extra-loop", "player, relayed 10:38 PM", root=root).stdout
+                      "--extra-loop", "the owner, relayed 10:38 PM", root=root).stdout
             self.assertIn("extra QA loops granted", out)
             j = lc()["journal"]
             self.assertEqual(j[-2]["step"], "ROLLBACK")
-            self.assertEqual(j[-2]["extra_loop_approval"], "player, relayed 10:38 PM")
+            self.assertEqual(j[-2]["extra_loop_approval"], "the owner, relayed 10:38 PM")
             self.assertEqual(j[-1]["step"], "QA")
             self.assertIn("Re-prepare", run("lifecycle.py", "resume", root=root).stdout)
             run("lifecycle.py", "step", "QA_FAILED", "--card", "01", root=root)

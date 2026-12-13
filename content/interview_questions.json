@@ -90,7 +90,7 @@
    "num": 8.5,
    "id": "difficulty_tier",
    "section": "B. Tone and content",
-   "text": "How hard should fights be? Pick 1-4:\n1) Easy: fights rarely threaten the party (DMG Easy; set pieces Medium or Hard)\n2) Normal: real fights, few close calls (DMG Medium or Hard; set pieces Hard or Deadly)\n3) Hard: a real challenge for a party that walks in and swings (DMG Hard; set pieces Deadly)\n4) Brutal: every fight can kill, but every fight is winnable and good strategy is clearly rewarded (DMG Hard or Deadly; set pieces Deadly, never over 1.3x Deadly)\nPrep and clever tactics always make a fight easier, through the normal rules (advantage, cover, positioning, terrain, surprise), never by changing dice.",
+   "text": "How hard should fights be? Pick 1-4:\n1) Easy: fights rarely threaten the party (DMG Easy; set pieces Medium or Hard)\n2) Normal: real fights, few close calls (DMG Medium or Hard; set pieces Hard or Deadly)\n3) Hard: a real challenge for a party that walks in and swings (DMG Hard; set pieces Deadly)\n4) Brutal, for experienced players: every fight can kill, but every fight is winnable and good strategy is clearly rewarded (DMG Hard or Deadly; set pieces Deadly, each stage never over 1.3x Deadly). New players lose most brutal boss fights\nPrep and clever tactics always make a fight easier, through the normal rules (advantage, cover, positioning, terrain, surprise), never by changing dice.",
    "default": "3",
    "standard": true,
    "custom": true,

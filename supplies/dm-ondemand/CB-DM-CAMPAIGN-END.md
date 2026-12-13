@@ -1,6 +1,6 @@
 # CB-DM-CAMPAIGN-END
 
-Audience: dm-ondemand · Version: 0.2.5
+Audience: dm-ondemand · Version: 0.2.9
 Purpose: Open when the FINAL card ends (the card's Next card says Finale) or when the player asks for an ending. The closing epilogue and the end-of-campaign choice.
 
 1. Write the handoff as usual (`handoff.py write --card NN`).
@@ -10,3 +10,5 @@ Purpose: Open when the FINAL card ends (the card's Next card says Finale) or whe
    (2) Start a new campaign: the builder will ask what kind (a new world, the same characters, the same world at another time, or a mix) and sets it up.
    Do not add "Your call." (the final-card reply is exempt, like the chapter end), but the choice MUST be asked. Then the status block.
 4. Message the builder `HANDOFF_READY ...` as usual and add one line: `CAMPAIGN_END campaign=<id> card=<NN>`. The builder records the player's choice (`lifecycle.py campaign-end --choice extend|new`).
+0.2.8: the closing epilogue is 200-400 words; check it with `reply_check.py check --file F --kind epilogue` (refuses a dead PC among the survivors). The builder's `lifecycle.py campaign-end` needs `--reason "<the player's words>"`. A boss fight's loot upgrade comes from `campaign.py boss-loot FIGHT`.
+- 0.2.9: if the player just wants to stop (no more cards, no new campaign), that is fine: tell the builder "stop" in the handoff notes; the builder runs `lifecycle.py campaign-end --choice stop --reason "<player's words>"`.

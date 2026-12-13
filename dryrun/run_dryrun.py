@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 import traceback
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent.parent
@@ -214,7 +214,7 @@ def spawn(root, card):
     man = json.loads((HOME / "supplies" / "manifest.json").read_text())
     want = sorted([i["id"] for i in man["items"] if i["audience"] in ("dm-all", "dm-ondemand", f"dm-card-{card}")] + (["CB-DM-RULES-PROFILE"] if (root / "shared" / "rules_profile.md").exists() else []))
     have = sorted(p.stem for p in kit.glob("CB-*.md"))
-    expect(want == have and len(have) == 20 + (root / "shared" / "rules_profile.md").exists(), f"kit files {have}")  # 0.2.6: every campaign's kit carries its rules profile
+    expect(want == have and len(have) == 23 + (root / "shared" / "rules_profile.md").exists(), f"kit files {have}")  # 0.2.6: every campaign's kit carries its rules profile
     expect(not list((root / "dm" / f"dm{card}").rglob("CB-BUILDER-*")), "builder file in a DM folder")
     for i in man["items"]:
         if i["audience"] == "dm-all":
@@ -342,11 +342,11 @@ def main():
         ver = json.loads((HOME / "supplies" / "manifest.json").read_text())["supplies_version"]
         snap = root / "builder" / "supplies_pinned" / ver
         n = len(list((snap / "dm-all").glob("CB-DM-*.md")))
-        expect(n == 14 and len(list((snap / "dm-ondemand").glob("CB-DM-*.md"))) == 6 and not list(snap.rglob("CB-BUILDER-*")), f"{n} DM supply files pinned")
+        expect(n == 14 and len(list((snap / "dm-ondemand").glob("CB-DM-*.md"))) == 9 and not list(snap.rglob("CB-BUILDER-*")), f"{n} DM supply files pinned")
         expect(json.loads((root / "builder" / "lifecycle.json").read_text())["supplies_version"] == ver, "version not recorded")
         sh("lifecycle.py", root, "step", "PLANNED", "--card", "01")
         (out / "budgets.txt").write_text("\n".join(budgets) + "\n")
-        return f"cards OK; supplies {ver} pinned (14 dm-all + 6 on demand); budgets in budgets.txt"
+        return f"cards OK; supplies {ver} pinned (14 dm-all + 9 on demand); budgets in budgets.txt"
 
     @step("4. QA gate card 01: scripted fast-forward in sandbox -> PASS, real state untouched")
     def s4():
@@ -370,7 +370,7 @@ def main():
         sh("qa_run.py", root, "score", "--card", "01", "--transcript", out / "qa_transcript_01.json")
         return "all 5 planted bugs flagged"
 
-    @step("6. spawn DM1 (once): prepare (kit, no journal) then confirm-created (21 CB-DM files incl. on-demand and the rules profile, sha-checked, no builder files); duplicate prepare is a no-op")
+    @step("6. spawn DM1 (once): prepare (kit, no journal) then confirm-created (24 CB-DM files incl. on-demand and the rules profile, sha-checked, no builder files); duplicate prepare is a no-op")
     def s6():
         line = spawn(root, "01")
         again = sh("spawn_dm.py", root, "prepare", "--card", "01").stdout
@@ -384,7 +384,10 @@ def main():
         T.op("campaign.py", "npc-meet", "NPC-034"); T.op("campaign.py", "npc-meet", "NPC-036"); T.op("campaign.py", "npc-meet", "NPC-031")
         sh("lookup.py", None, "--root", root, "--dm", "dm01", "gm", "SCENE_01_2")
         T.op("campaign.py", "gold", "shared", "20")
-        T.op("campaign.py", "thread-add", "T-01", "Find out what is killing the Thistle Hollow.", "--type", "main")
+        # 0.2.9: thread-add refuses a duplicate id, and the card already opened T-01, so add it only when it is missing
+        _st = json.loads((root / "shared" / "state.json").read_text())
+        if not any(t_.get("id") == "T-01" for t_ in _st.get("open_threads", [])):
+            T.op("campaign.py", "thread-add", "T-01", "Find out what is killing the Thistle Hollow.", "--type", "main")
         T.op("campaign.py", "clock", "8")
         rid, _ = T.roll("1d20+5", "Bram attacks dire wolf"); T.roll("1d8+3", "Bram damage", rid)
         T.op("campaign.py", "hp", "bram", "-11"); T.op("campaign.py", "hp", "ivo", "-7")
@@ -396,8 +399,10 @@ def main():
         T.op("campaign.py", "note", "decision", "Party took the grove job for 20 gp now and 100 gp on success.")
         T.op("campaign.py", "travel-start", "Thistle Hollow", "--hours", "5", "--mode", "foot")
         T.op("campaign.py", "travel-progress", "2")
-        for c, lab, hp in (("bram", "Fighter 4", 8), ("nessa", "Rogue 4", 6), ("cassian", "Cleric 4", 7), ("ivo", "Wizard 4", 5)):
-            T.op("campaign.py", "levelup", c, "--class-label", lab, "--hp-max-add", str(hp))
+        # 0.2.7: a real level-up (level, proficiency, features, slots recomputed); level 4 needs the ASI and any new cantrip
+        for c, extra in (("bram", ["--asi", "STR+2"]), ("nessa", ["--asi", "DEX+2"]), ("cassian", ["--asi", "WIS+2", "--cantrip", "Light"]),
+                         ("ivo", ["--asi", "INT+2", "--cantrip", "Ray of Frost", "--add-spells", "Shatter,Mirror Image"])):
+            T.op("campaign.py", "levelup", c, "--to-level", "4", "--hp", "average", *extra)
         cs = T.op("campaign.py", "check-state")
         expect("OK" in cs, cs)
         (out / "status_end_card01.txt").write_text(T.status() + "\n")
@@ -417,17 +422,19 @@ def main():
     def s9():
         T = Table(root, "dm02")
         T.op("campaign.py", "travel-progress", "3")
-        T.op("campaign.py", "thread-add", "T-02", "Learn who took the shrine stones.", "--type", "main")
+        _st = json.loads((root / "shared" / "state.json").read_text())
+        if not any(t_.get("id") == "T-02" for t_ in _st.get("open_threads", [])):
+            T.op("campaign.py", "thread-add", "T-02", "Learn who took the shrine stones.", "--type", "main")
         T.op("campaign.py", "slot", "cassian", "1")
         T.op("campaign.py", "note", "dm_error", "Bless was kept running after Cassian lost concentration for one round.",
              "--remedy", "Ended Bless and re-rolled the one affected attack.")
         rid, _ = T.roll("1d20+5", "Nessa attacks awakened tree"); T.roll("1d6+3", "Nessa damage", rid)
         T.op("campaign.py", "hp", "nessa", "-9")
         T.op("campaign.py", "move", "Old Shrine"); T.op("campaign.py", "clock", "1")
+        T.op("campaign.py", "clock", "10")  # 0.2.7: one long rest per 24 h, so the party waits out the day first
         T.op("campaign.py", "rest", "long")
-        for c, lab, hp, sl in (("bram", "Fighter 5", 8, "{}"), ("nessa", "Rogue 5", 6, "{}"),
-                               ("cassian", "Cleric 5", 7, '{"3": 2}'), ("ivo", "Wizard 5", 5, '{"3": 2}')):
-            T.op("campaign.py", "levelup", c, "--class-label", lab, "--hp-max-add", str(hp), "--slots", sl)
+        for c, extra in (("bram", []), ("nessa", []), ("cassian", []), ("ivo", ["--add-spells", "Fireball,Counterspell"])):
+            T.op("campaign.py", "levelup", c, "--to-level", "5", "--hp", "average", *extra)
         expect("OK" in T.op("campaign.py", "check-state"), "state problems")
         return handoff_and_ack(root, "02")
 
@@ -562,7 +569,7 @@ def main():
         expect(o.startswith("recorded existing"), o)
         expect((r / "dm" / "dm01" / "startup.md").read_text() == "pre-existing", "overwrote existing DM")
         expect(len(list((r / "dm").iterdir())) == 1, "duplicate DM dir")
-        expect(len(list((r / "dm" / "dm01" / "kit").glob("CB-DM-*.md"))) == 20 + (r / "shared" / "rules_profile.md").exists(), "kit not restored on recovery")
+        expect(len(list((r / "dm" / "dm01" / "kit").glob("CB-DM-*.md"))) == 23 + (r / "shared" / "rules_profile.md").exists(), "kit not restored on recovery")
         expect(journal(r)["journal"][-1]["step"] == "QA_PASSED", "prepare journaled something")
         c = sh("spawn_dm.py", r, "confirm-created", "--card", "01", "--bot-id", "sim-dm01").stdout
         expect(journal(r)["active_dm"]["confirmed"], "not confirmed")
@@ -712,7 +719,7 @@ def main():
             sh("lifecycle.py", r, "step", s_, "--card", "01")
         refused = sh("lifecycle.py", r, "rollback", "--to", "QA", "--card", "01", "--reason", "fixes", check=False)
         expect(refused.returncode != 0 and "--extra-loop" in refused.stderr, "third loop was not refused")
-        rb = sh("lifecycle.py", r, "rollback", "--to", "QA", "--card", "01", "--reason", "qa2 fixes", "--extra-loop", "player, relayed (dry run)").stdout
+        rb = sh("lifecycle.py", r, "rollback", "--to", "QA", "--card", "01", "--reason", "qa2 fixes", "--extra-loop", "the owner, relayed (dry run)").stdout
         expect("extra QA loops granted" in rb, rb)
         inst = sh("plan_cards.py", r, "install", "--source", CONTENT, "--level", "5", "--cards", "01").stdout
         expect("card 01: OK" in inst, inst)
@@ -867,7 +874,7 @@ def main():
 
     @step("25. free-text idea and a campaign the builder did not make: idea parsed, starter-shaped made-up sample read-only, report, import, package")
     def s25():
-        idea = json.loads(sh("idea.py", None, "parse", "--text", "Same universe as ~/campaigns/sample, a new party, 80 to 100 years later. The abbey's lich is real.",
+        idea = json.loads(sh("idea.py", None, "parse", "--text", "Same universe as ~/campaigns/starter, a new party, 80 to 100 years later. The abbey's lich is real.",
                              "--campaigns-dir", work).stdout)
         expect(idea["options"] == ["universe"] and idea["years"] == 90 and idea["ask"] == [] and idea["sealed_sentences"], idea)
         src = work / "starter-like"
@@ -968,7 +975,7 @@ def main():
                 s23(); s24(); s25()
             s26(); s27()
     finally:
-        lines = [f"# Dry run {datetime.now():%Y-%m-%d %H:%M} (UTC)", "",
+        lines = [f"# Dry run {datetime.now(timezone.utc):%Y-%m-%d %H:%M} (UTC)", "",
                  f"Work dir (temp, deleted): {work}", "", "| # | step | result | detail |", "|---|---|---|---|"]
         for name, ok, detail, dt in RESULTS:
             d = detail.strip().splitlines()[0] if detail.strip() else ""

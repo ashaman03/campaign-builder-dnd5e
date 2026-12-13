@@ -14,6 +14,8 @@ and the log is hash-chained so edits or deletions are detectable.
   dice.py paste "1d20+3" --results 14 --label "player-rolled Perception"
   dice.py show [-n 10]     dice.py verify
   dice.py crit-range bram  prints the crit range on that sheet (20, or 19 with Improved Critical)
+  dice.py void --ids R-0040,R-0041 --reason "DM error: wrong target"   (0.2.7) voids rolls after a retcon: the log is never edited;
+        a hash-pinned line goes into shared/roll_voids.jsonl, and show/total/reply_check treat those ids as void
 Cite only roll ids rolled THIS turn; `reply_check.py` rejects an id from an earlier turn.
 """
 import argparse
@@ -147,6 +149,19 @@ def is_crit(entry):
     return nat is not None and nat >= entry.get("crit_range", 20)
 
 
+NON_ATTACK = re.compile(r"\b(save|saves|saving throw|check|initiative|death save|perception|stealth|athletics|acrobatics|insight|"
+                        r"persuasion|deception|intimidation|investigation|medicine|survival|arcana|history|religion|nature|"
+                        r"sleight|performance|animal handling|concentration|contest)\b", re.I)
+
+
+def _not_an_attack(ref):
+    """0.2.12 (easy B5): True when the referenced d20 roll was a saving throw or an ability check, not an attack."""
+    if ref.get("auto_crit") or ref.get("crit_range") or ref.get("attack"):
+        return False
+    lab = ref.get("label", "")
+    return bool(NON_ATTACK.search(lab)) and not re.search(r"\battack\b", lab, re.I)
+
+
 def record(root, notation, label, who=None, for_id=None, forced=None, log=None, source="bot", crit_range=None, attack=False,
            auto_crit=False):
     if not label or not label.strip():
@@ -158,8 +173,12 @@ def record(root, notation, label, who=None, for_id=None, forced=None, log=None, 
         ref = next((e for e in entries if e["id"] == for_id), None)
         if ref is None:
             raise ValueError(f"--for {for_id} is not in the roll log")
-        if is_crit(ref):
+        if is_crit(ref) and not _not_an_attack(ref):  # 0.2.12 (easy B5): a nat-20 save or check never doubles damage
             crit = True
+            if re.search(r"\b(crit|critical|doubled|x2)\b", label or "", re.I):  # 0.2.8 m38: never double twice
+                raise ValueError(f"{for_id} is a critical hit: write the normal damage dice (e.g. 1d8+3) and a plain label; "
+                                 "dice.py doubles the dice itself. Do not double them by hand")
+            orig_notation = notation
             notation = double_dice(notation)
         used = [e for e in entries if e.get("for") == for_id]
         # An attack can carry several damage pieces (weapon, Sneak Attack, a smite...). Each piece is its OWN roll with its own
@@ -190,6 +209,8 @@ def record(root, notation, label, who=None, for_id=None, forced=None, log=None, 
         "who": who, "for": for_id, "crit": crit, "detail": detail, "natural": natural, "total": total,
         "source": source, "prev": entries[-1]["hash"] if entries else "GENESIS",
     }
+    if crit and for_id:
+        entry["doubled_from"] = orig_notation  # 0.2.8 m38: shown as "doubled from NdX"; new field only on crit damage
     if rng:
         entry["crit_range"] = rng  # only written when below 20, so older logs and hashes are unaffected
     if auto_crit:
@@ -221,7 +242,7 @@ def fmt(e):
     if e.get("crit"):
         flags.append("CRIT DAMAGE (dice doubled)")
     if e.get("auto_crit"):
-        flags.append("AUTO-CRIT (hit on a paralysed or unconscious target within 5 ft)")
+        flags.append("AUTO-CRIT if it hits (paralysed or unconscious target within 5 ft)")  # 0.2.9 (hard N12)
     if e.get("source") == "player":
         flags.append("player roll, final")
     f = f" [{', '.join(flags)}]" if flags else ""
@@ -234,8 +255,41 @@ def damage_total(root, attack_id, log=None):
     atk = next((e for e in entries if e["id"] == attack_id), None)
     if atk is None:
         raise ValueError(f"{attack_id} is not in the roll log")
-    pieces = [e for e in entries if e.get("for") == attack_id]
+    vd = voided(root, log)
+    if attack_id in vd:
+        raise ValueError(f"{attack_id} is void ({vd[attack_id]})")
+    pieces = [e for e in entries if e.get("for") == attack_id and e["id"] not in vd]
     return atk, pieces, sum(e["total"] for e in pieces)
+
+
+def voids_path(root, log=None):
+    return _log_path(root, log).with_name("roll_voids.jsonl")
+
+
+def voided(root, log=None):
+    """{roll id: reason} for every voided roll (0.2.7, CB-DM-DEATH-AND-RETCON)."""
+    out = {}
+    for v in read_jsonl(voids_path(root, log)):
+        for i in v.get("ids", []):
+            out[i] = v.get("reason", "")
+    return out
+
+
+def void(root, ids, reason, log=None):
+    if not (reason or "").strip():
+        raise ValueError("--reason is required (what the DM got wrong)")
+    entries = read_jsonl(_log_path(root, log))
+    have = {e["id"]: e for e in entries}
+    bad = [i for i in ids if i not in have]
+    if bad:
+        raise ValueError(f"not in the roll log: {', '.join(bad)}")
+    already = voided(root, log)
+    again = [i for i in ids if i in already]
+    if again:
+        raise ValueError(f"already void: {', '.join(again)}")
+    rec = {"at": now_iso(root), "ids": ids, "reason": reason, "log_lines": len(entries), "last_hash": entries[-1]["hash"] if entries else None}
+    append_jsonl(voids_path(root, log), rec)
+    return rec
 
 
 def verify(root, log=None):
@@ -279,6 +333,7 @@ def main(argv=None):
     sub.add_parser("verify")
     sub.add_parser("count")
     tt = sub.add_parser("total"); tt.add_argument("attack_id", help="the attack roll id, e.g. R-0031")
+    vo = sub.add_parser("void"); vo.add_argument("--ids", required=True, help="comma-separated roll ids"); vo.add_argument("--reason", required=True)
     a = ap.parse_args(argv)
     root = campaign_root(a.root)
     try:
@@ -294,8 +349,14 @@ def main(argv=None):
             faces = [int(x) for x in a.results.split(",") if x.strip()]
             print(fmt(record(root, a.notation, a.label, a.who, forced=faces, log=a.log, source="player")))
         elif a.cmd == "show":
+            vd = voided(root, a.log)
             for e in read_jsonl(_log_path(root, a.log))[-a.n:]:
-                print(fmt(e))
+                print(fmt(e) + (f"  [VOID: {vd[e['id']]}]" if e["id"] in vd else ""))
+        elif a.cmd == "void":
+            ids = [x.strip() for x in a.ids.split(",") if x.strip()]
+            void(root, ids, a.reason, a.log)
+            print(f"VOID {', '.join(ids)}: {a.reason} (the roll log is unchanged; the void is logged in roll_voids.jsonl). "
+                  "Re-roll what the corrected situation needs, with new ids")
         elif a.cmd == "total":
             atk, pieces, tot = damage_total(root, a.attack_id, a.log)
             if not pieces:

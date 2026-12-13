@@ -65,7 +65,7 @@ def source_texts(root=None, folder=None):
             if ".bak" not in p.name:
                 out.append((f"rules/{p.name}", read(p)))
         canon = read(f / "canon.md")
-        m = re.search(r"^## Player-established facts.*?$(.*?)(?=^## |\Z)", canon, re.M | re.S)
+        m = re.search(r"^## [A-Za-z][\w. '-]*-established facts.*?$(.*?)(?=^## |\Z)", canon, re.M | re.S)
         if m:
             out.append(("canon.md#player-established-facts", m.group(1)))
     return [(k, v) for k, v in out if v]

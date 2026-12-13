@@ -41,7 +41,9 @@ are there, do nothing. The normal install needs no skills at all.
 """
 
 
-def block(path):
+def blocks(path, max_chars):
+    """One FILE block per file; a file too big for one part is split at line ends into numbered chunks
+    (header `part=i/n`, sha256 is always the whole file's) that the unpacker joins and checks as one file."""
     text = path.read_text(encoding="utf-8")
     if FENCE in text:
         raise SystemExit(f"{path} contains the fence string")
@@ -49,17 +51,31 @@ def block(path):
     rel = "scripts/unpack_skill.py" if path.name == "unpack_skill.py" else path.relative_to(BASE).as_posix()
     lang = "python" if path.suffix == ".py" else "json" if path.suffix == ".json" else "markdown"
     sha = hashlib.sha256(data.encode("utf-8")).hexdigest()
-    return f"<!-- FILE: {rel} sha256={sha} -->\n{FENCE}{lang}\n{data[:-1]}\n{FENCE}\n\n"
+
+    def one(body, part=""):
+        return f"<!-- FILE: {rel} sha256={sha}{part} -->\n{FENCE}{lang}\n{body[:-1]}\n{FENCE}\n\n"
+    if len(one(data)) <= max_chars:
+        return [one(data)]
+    limit = max_chars - 500  # room for the header and fences
+    chunks, cur = [], ""
+    for line in data.splitlines(keepends=True):
+        if len(line) > limit:
+            raise SystemExit(f"{rel}: one line is longer than {limit} characters; cannot split it")
+        if cur and len(cur) + len(line) > limit:
+            chunks.append(cur); cur = ""
+        cur += line
+    chunks.append(cur)
+    return [one(c, f" part={i}/{len(chunks)}") for i, c in enumerate(chunks, 1)]
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(); ap.add_argument("--max-chars", type=int, default=45000)
     a = ap.parse_args(argv)
-    blocks = [block(p) for p in PACKED]
+    all_blocks = [b for p in PACKED for b in blocks(p, a.max_chars)]
     # unpacker first
-    blocks.sort(key=lambda b: 0 if "scripts/unpack_skill.py" in b.split("\n", 1)[0] else 1)
+    all_blocks.sort(key=lambda b: 0 if "scripts/unpack_skill.py" in b.split("\n", 1)[0] else 1)
     parts, cur = [], ""
-    for b in blocks:
+    for b in all_blocks:
         if cur and len(cur) + len(b) > a.max_chars:
             parts.append(cur); cur = ""
         cur += b

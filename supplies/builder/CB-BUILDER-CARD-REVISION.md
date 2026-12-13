@@ -1,11 +1,12 @@
 # CB-BUILDER-CARD-REVISION
 
-Audience: builder · Version: 0.1.0
+Audience: builder · Version: 0.2.8
 Purpose: Builder phase 7. After an ACKed handoff, revise card N+1 to match what actually happened.
 
 1. Read the validated handoff: deviations_from_card, player_decisions, rulings, open_threads, npcs_met, location and travel position.
 2. List consequences: hooks that fired, NPC stance changes, items and gold the party now has.
 3. `lifecycle.py step REVISING --card N+1`, then `plan_cards.py revise --card N+1 --handoff handoffs/handoff_N.json`. The script sets the exact start place and clock and writes `builder/qa/change_N+1.md`.
-4. Then edit the card yourself: keep the plan's endpoints, adjust the route. Never retcon a player choice, contradict the handoff, or change a registry fact. If a plan element is now impossible, patch the plan and log why.
-5. Re-tune fights to the party's actual level and resources; `plan_cards.py validate --card N+1` must print OK.
+4. Then edit the card yourself (this is the one step where a card is edited by hand; `revise` already rewrote Start and Why here to the handoff's place): keep the plan's endpoints, adjust the route. Never retcon a player choice, contradict the handoff, or change a registry fact. If a plan element is now impossible, patch the plan and log why.
+5. Re-tune fights to the party's actual level and resources (`revise` sets party_level from state; a boss keeps its stages, each re-checked). Rescale rule (the same in CB-BUILDER-LEVEL-SHEETS): before any DM exists, `rescale.py apply --level N` for all cards; after that, only `rescale.py apply --level N --cards NN` for cards with no confirmed DM and no handoff yet; `plan_cards.py validate --card N+1` must print OK.
 6. Write 5-10 lines in the change note. Then `lifecycle.py step REVISED --card N+1`.
+0.2.8: `plan_cards.py revise` runs only while the journal is at REVISING for that card. It flags a "Party thoughts" line that names a dead or departed PC (rewrite it for the living party), says "on the road" while the party travels, and writes "no stance recorded" for an NPC with none. If the party arrives at another time than the card assumes, adjust the scene's light, guards and who is awake, not the story. 0.2.10 (the owner): if a PC died, the remaining cards and fights stay exactly as written; do not rescale them. validate, the gate, the handoff and `revise` never refuse a card only because the smaller party pushes a fight over the ceiling; they print the undersized-party WARNING instead (recruit a replacement with `campaign.py pc-add`, seek resurrection services, or continue as is). A fight over the ceiling for any other reason still fails. The DM offers the options once, in character (CB-DM-DEATH-AND-RETCON). `rescale.py` stays an optional tool, only if the player asks.

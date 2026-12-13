@@ -17,7 +17,7 @@ from supplies import verify  # noqa: E402
 REQUIRED = ["cb_common.py", "dice.py", "campaign.py", "handoff.py", "lifecycle.py", "watchdog.py", "interview.py", "peek.py",
             "plan_cards.py", "qa_run.py", "spawn_dm.py", "lookup.py", "traveltime.py", "name_check.py", "pronouns.py", "supplies.py",
             "combat_mode.py", "hook_check.py", "qa_harness.py", "reply_check.py", "lore_export.py", "lore_import.py", "foreign_import.py",
-            "rules_profile.py", "idea.py", "new_campaign.py", "card_check.py", "usage_guard.py"]
+            "rules_profile.py", "idea.py", "new_campaign.py", "card_check.py", "usage_guard.py", "levelup.py"]
 
 
 def check(home):

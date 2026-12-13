@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 import tempfile
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 try:
@@ -97,7 +97,9 @@ def settings(root):
 
 
 def now_iso(root=None, tz=None):
-    tzname = tz or (settings(root)["timezone"] if root else "UTC")
+    tzname = tz or (settings(root)["timezone"] if root else "") or "UTC"
+    if tzname.upper() == "UTC":
+        return datetime.now(timezone.utc).isoformat(timespec="seconds")
     if ZoneInfo:
         return datetime.now(ZoneInfo(tzname)).isoformat(timespec="seconds")
     return datetime.now().astimezone().isoformat(timespec="seconds")

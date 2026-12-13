@@ -118,6 +118,11 @@ def record(root, path, answers, b=None, with_optional=False, carried_ok=False):
     if ratio_bucket(sfr) is None:  # 0.2.6: never record a ratio the fights-per-card check cannot read
         raise SystemExit(f"ERROR: story_fight_ratio: could not read '{sfr}'. Ask again: 1 story-heavy, 2 even split, or 3 fight-heavy")
     s["story_fight_ratio"] = ratio_bucket(sfr)
+    s["staged_bosses"] = True  # 0.2.7 (the owner 2026-12-12): boss / set-piece fights are staged; the stage count comes from difficulty_tier
+    # 0.2.7 (playtest m15/B14): the BOOTSTRAP step 4 keys are always present, whichever ran first (never overwritten if set)
+    s.setdefault("scripts_dir", str(Path(__file__).resolve().parent))
+    s.setdefault("dice_companion_url", "")
+    s.setdefault("watchdog_threshold_minutes", 60)
     atomic_write_json(Path(root) / "settings.json", s)
     # 0.2.6: every campaign gets a rules profile (tone, lethality, hard lines, address, narration, crits, difficulty...) in its DM kits
     import rules_profile as RP
@@ -153,7 +158,7 @@ def style_profile(root):
 Path: {iv['path']} · Edition: {iv['edition']}
 
 - Experience: {a['experience']}. Rolls: {a['who_rolls']}. Address as: {a['address']}. Start level: {lvl}.
-- Tone: {a['tone']}. Setting type: {a['setting_type']}. Humor: {a['humor']}. Story vs fights: {a['story_fight_ratio']}. Lethality: {a['lethality']}.
+- Tone: {a['tone']}. Setting type: {a['setting_type']}. Humor: {a['humor']}. Story vs fights: {_ratio_label(a['story_fight_ratio'])}. Lethality: {a['lethality']}.
 - Hard lines: {a['hard_lines']}. Enemies: {a['enemies']}.
 - Party: {party_s}.
 - Narration: {a['narration']}. Fights: {a['fight_pacing']}. Fight difficulty: {_tier(root)}. Prep: {a['difficulty']}.
@@ -165,10 +170,16 @@ committing, skips bookkeeping, and expects one message per turn ending in the st
 """
     atomic_write_text(paths(root)["builder"] / "style_profile.md", md)
     readback = ("Here's how I understood your style. Fix anything.\n"
-                f"Tone {a['tone']}, {a['lethality']}, fights {(_tier(root).split(' (')[0])}, {a['story_fight_ratio']}; enemies: {a['enemies']}; "
+                f"Tone {a['tone']}, {a['lethality']}, fights {(_tier(root).split(' (')[0])}, {_ratio_label(a['story_fight_ratio'])}; enemies: {a['enemies']}; "
                 f"hard lines: {a['hard_lines']}; party: {party_s}; length: {a['length']}; "
                 f"setting type: {a['setting_type']}; start level {lvl}.") + (f" Touchstones: {notes}." if notes else "")
     return md, readback
+
+
+def _ratio_label(v):
+    """0.2.7 (playtest m10/B11): read-backs say 'even split', never the raw answer code '2'."""
+    from plan_cards import ratio_bucket
+    return {"story-heavy": "story-heavy", "balanced": "even split", "fight-heavy": "fight-heavy"}.get(ratio_bucket(v), str(v))
 
 
 # Published-work touchstones (genre labels + a short "what to take" hint). Used only to notice
@@ -186,13 +197,23 @@ TOUCHSTONES = [
     {"names": ["star wars"], "label": "Star Wars", "genre": "sci-fantasy", "take": "the space-opera sweep"},
     {"names": ["dark souls"], "label": "Dark Souls", "genre": "medieval", "take": "the ruined-world tone"},
     {"names": ["elden ring"], "label": "Elden Ring", "genre": "medieval", "take": "the ruined-world tone"},
+    {"names": ["firefly", "serenity"], "label": "Firefly", "genre": "sci-fi", "take": "the frontier caravan grit"},  # 0.2.8 m11
     {"names": ["blade runner"], "label": "Blade Runner", "genre": "sci-fi", "take": "the rain-soaked mood"},
+    # 0.2.7 (playtest brutal B11 / normal m11)
+    {"names": ["the black company", "black company"], "label": "The Black Company", "genre": "medieval", "take": "the grim mercenary company"},
+    {"names": ["mad max", "fury road"], "label": "Mad Max", "genre": "post-apocalyptic", "take": "the desperate, relentless road war"},
+    {"names": ["pirates of the caribbean"], "label": "Pirates of the Caribbean", "genre": "early-modern", "take": "the swashbuckling and the cursed treasure"},
+    {"names": ["conan"], "label": "Conan", "genre": "medieval", "take": "the sword-and-sorcery brawn"},
+    {"names": ["berserk"], "label": "Berserk", "genre": "medieval", "take": "the dark, brutal tone"},
 ]
+TOUCHSTONE_CUE = re.compile(r"(?:\blike|\bsuch as|\bas in|\binspired by|\bthink|\bvibes? of|\bin the style of)\s+([^.;:!?]+)", re.I)
 GENRE_KEYWORDS = {
     "sci-fi": ["sci-fi", "scifi", "science fiction", "spaceship", "starship", "space opera", "cyberpunk"],
     "sci-fantasy": ["sci-fantasy", "spelljammer", "magitech", "science fantasy"],
     "medieval": ["medieval", "middle ages", "knights", "castle"],
     "fantasy": ["high fantasy", "epic fantasy"],
+    "early-modern": ["pirate", "musket", "flintlock", "age of sail"],
+    "post-apocalyptic": ["post-apocalyptic", "wasteland"],
 }
 SETTING_GENRE = {
     "classic medieval fantasy": "medieval",
@@ -253,6 +274,21 @@ def detect_touchstones(text):
     return found
 
 
+def unknown_touchstones(text):
+    """0.2.7 (playtest brutal B11): titles named after 'like' / 'such as' that the catalog does not know."""
+    known = [n for w in TOUCHSTONES for n in w["names"]]
+    out = []
+    for m in TOUCHSTONE_CUE.finditer(text or ""):
+        for part in re.split(r",|\band\b|\bor\b|/|&", m.group(1)):
+            p_ = part.strip(" '\"")
+            if not p_ or not re.match(r"^(?:the |a )?[A-Z0-9]", p_, re.I) or not any(ch.isupper() for ch in p_):
+                continue
+            if any(k in _norm(p_) for k in known) or _norm(p_) in GENRE_KEYWORDS:
+                continue
+            out.append(p_)
+    return out
+
+
 def reconcile(setting_type, tone="", refs=""):
     """If named examples span genres, or conflict with the chosen setting/tone, return a follow-up.
 
@@ -272,8 +308,13 @@ def reconcile(setting_type, tone="", refs=""):
         mismatch = False
     if mixed and set(genres) <= mild and chosen in mild | {"custom"}:
         mixed = False
+    unknown = unknown_touchstones(" ".join([tone or "", refs or ""]))
     needed = mixed or mismatch
     question = ""
+    if unknown and not needed:
+        return {"needed": True, "question": (f"I don't know {', '.join(unknown)} well enough to copy its feel. In one line: what do you want "
+                                             f"from {'it' if len(unknown) == 1 else 'them'} (tone, kind of world, pacing)?"),
+                "reason": "unknown touchstone(s): " + ", ".join(unknown), "works": works, "setting_genre": chosen, "unknown": unknown}
     if needed:
         named = [w for w in works if w["name"]]
         world = setting_world_phrase(setting_type)

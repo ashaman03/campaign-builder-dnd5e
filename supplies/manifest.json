@@ -1,33 +1,33 @@
 {
   "schema": 1,
-  "supplies_version": "0.2.6",
+  "supplies_version": "0.2.12",
   "items": [
     {
       "id": "CB-BUILDER-BOOTSTRAP",
-      "version": "0.1.0",
+      "version": "0.2.8",
       "audience": "builder",
       "path": "supplies/builder/CB-BUILDER-BOOTSTRAP.md",
       "purpose": "First run only: check the installed home and set up settings.",
       "order": 1,
-      "sha256": "ef20375bd9195140a27140818974fd795bfbb4dc1b4b456abee0627101c94299"
+      "sha256": "b927c39efb8ebfd218eb20ac6f2ab725c2390d20ec19804c3b7adfca1bfc8948"
     },
     {
       "id": "CB-BUILDER-INTERVIEW",
-      "version": "0.2.6",
+      "version": "0.2.8",
       "audience": "builder",
       "path": "supplies/builder/CB-BUILDER-INTERVIEW.md",
       "purpose": "Builder phase 1. Ask Standard (14) or Custom (~26) first, then the questions in batches, then read the style back.",
       "order": 2,
-      "sha256": "ab68710faede0314f84cb9bd5dd141e1bb71a057aa8273e95533310c85238686"
+      "sha256": "e6ea951bdcdb7c5a75a8527e15e2b5506bdb5f2762dca985ea71666d0a49c005"
     },
     {
       "id": "CB-BUILDER-PLAN-AND-CARDS",
-      "version": "0.2.6",
+      "version": "0.2.12",
       "audience": "builder",
       "path": "supplies/builder/CB-BUILDER-PLAN-AND-CARDS.md",
       "purpose": "Builder phase 2. Write the private plan, the story cards, sealed addenda, the canon registry, and the ride-time chart.",
       "order": 3,
-      "sha256": "e4375394ecd44054e3e91900edbe538affec661c3a3f7e3277fea5749fabc879"
+      "sha256": "fb71d4b6e65af956d58d51a43f3a87d24b59214333c01d6ea3b8b123003c7f5e"
     },
     {
       "id": "CB-BUILDER-SHAPE-PEEK",
@@ -49,12 +49,12 @@
     },
     {
       "id": "CB-BUILDER-QA-GATE",
-      "version": "0.2.6",
+      "version": "0.2.8",
       "audience": "builder",
       "path": "supplies/builder/CB-BUILDER-QA-GATE.md",
       "purpose": "Builder phase 8. No DM reaches the player until it passes the fast-forward test (test before ship, Q4).",
       "order": 6,
-      "sha256": "d226fe22e1b2bab267c42bfb9464d516d0ac0aa3ab500689c1438ed214450876"
+      "sha256": "7a8eb4d7e93ea4400ed2a716508fc1f4f3893441da75a6adfed98ce8aafdbc8b"
     },
     {
       "id": "CB-BUILDER-SPAWN-DM",
@@ -67,34 +67,34 @@
     },
     {
       "id": "CB-BUILDER-LIFECYCLE-RECOVERY",
-      "version": "0.2.1",
+      "version": "0.2.7",
       "audience": "builder",
       "path": "supplies/builder/CB-BUILDER-LIFECYCLE-RECOVERY.md",
       "purpose": "Builder, on every wake. Read the journal, resume at the last unfinished step, never act twice.",
       "order": 8,
-      "sha256": "b1266b757752938623e679d6bde183b83c57bc90cbfd8fd24ba1dc479416d1cd"
+      "sha256": "db8403b65f41f4bb6d44fbb15e2a2c27566a579b5f24bb20ed403959dfd2a233"
     },
     {
       "id": "CB-BUILDER-CARD-REVISION",
-      "version": "0.1.0",
+      "version": "0.2.12",
       "audience": "builder",
       "path": "supplies/builder/CB-BUILDER-CARD-REVISION.md",
       "purpose": "Builder phase 7. After an ACKed handoff, revise card N+1 to match what actually happened.",
       "order": 9,
-      "sha256": "f471ffa61315d18896b78e29f5cfa98d192e38fd12d581257821f7aad0fca305"
+      "sha256": "0b0c4b166a246d0f3201b76ce6a4950c83bea83842e01c6eafe3189c420540cc"
     },
     {
       "id": "CB-DM-CORE",
-      "version": "0.2.6",
+      "version": "0.2.7",
       "audience": "dm-all",
       "path": "supplies/dm-all/CB-DM-CORE.md",
       "purpose": "Always-on rules for a Campaign Builder DM. Read first, every session, before anything else.",
       "order": 1,
-      "sha256": "20342a4ac94f415f1e8b30bfa928e282acf6d0cc8216b55778d802358277fe20"
+      "sha256": "6a71edb04b007db255603bbc41786c26be57c0e8d53d78858e7092b54916d1e4"
     },
     {
       "id": "CB-DM-DICE-HONESTY",
-      "version": "0.2.2",
+      "version": "0.2.8",
       "audience": "dm-all",
       "path": "supplies/dm-all/CB-DM-DICE-HONESTY.md",
       "purpose": "Read for any roll (attack, damage, check, save, initiative, random table). Every roll goes through dice.py.",
@@ -103,12 +103,12 @@
     },
     {
       "id": "CB-DM-COMBAT",
-      "version": "0.2.2",
+      "version": "0.2.8",
       "audience": "dm-all",
       "path": "supplies/dm-all/CB-DM-COMBAT.md",
       "purpose": "Read when foes appear. Surprise, initiative, one-pass fights, crits, and the hand-back points.",
       "order": 3,
-      "sha256": "bea42692ec7c08bcfaeb87191c999f2de31fd9990be055effa4c924cbf3c4e58"
+      "sha256": "8a702c07588d5322f6d8222468d1aa9ca8f4b3892f8a09966ad21cfbad5e7840"
     },
     {
       "id": "CB-DM-FIGHTS-ARE-REAL",
@@ -130,7 +130,7 @@
     },
     {
       "id": "CB-DM-STATUS-BLOCK",
-      "version": "0.2.6",
+      "version": "0.2.12",
       "audience": "dm-all",
       "path": "supplies/dm-all/CB-DM-STATUS-BLOCK.md",
       "purpose": "Read every turn. Every reply ends with the fixed-format status block from campaign.py status.",
@@ -139,12 +139,12 @@
     },
     {
       "id": "CB-DM-TRAVEL-AND-TIME",
-      "version": "0.2.2",
+      "version": "0.2.9",
       "audience": "dm-all",
       "path": "supplies/dm-all/CB-DM-TRAVEL-AND-TIME.md",
       "purpose": "Read for any travel, rest, or time skip. The ride-time chart is the only source for route times.",
       "order": 7,
-      "sha256": "8ef00d21afd7a849468468a5045dce81584484176b7f3b18720151ef718a3b36"
+      "sha256": "97cbae841cad3782a5760ea7de5396851529fe90b8840668a2b8212ad89a88b5"
     },
     {
       "id": "CB-DM-NPC-REGISTRY",
@@ -166,12 +166,12 @@
     },
     {
       "id": "CB-DM-INVENTORY-AND-RESOURCES",
-      "version": "0.2.3",
+      "version": "0.2.9",
       "audience": "dm-all",
       "path": "supplies/dm-all/CB-DM-INVENTORY-AND-RESOURCES.md",
       "purpose": "Read for any item, charge, spell slot, ammo, component, feature use, or gold change.",
       "order": 10,
-      "sha256": "c1bff78737d857fcf8d96f769cb2be29d5c620223a058a5d9cc0f15fbc505105"
+      "sha256": "576d0502ec8ce5f57719de2cf458ef9c8d3fb65a51fb42e61ce8fc51e17c9bd4"
     },
     {
       "id": "CB-DM-SCENE-ECONOMY",
@@ -202,12 +202,12 @@
     },
     {
       "id": "CB-DM-RULINGS-LOG",
-      "version": "0.2.6",
+      "version": "0.2.8",
       "audience": "dm-ondemand",
       "path": "supplies/dm-ondemand/CB-DM-RULINGS-LOG.md",
       "purpose": "Open when the player rules on a fact or a procedure in play. Settled rulings are never re-asked.",
       "order": 14,
-      "sha256": "b2eb95ee7d8426f65132e353f9b570236a51c0843ea573833aa3eb9a7f6a709f"
+      "sha256": "56893d628cb5ec958175c6d4216c125643acabfb538c9fec8dc2300fb7a07be8"
     },
     {
       "id": "CB-DM-FILES-BEFORE-PLAYER",
@@ -220,12 +220,12 @@
     },
     {
       "id": "CB-DM-HANDOFF",
-      "version": "0.2.6",
+      "version": "0.2.8",
       "audience": "dm-ondemand",
       "path": "supplies/dm-ondemand/CB-DM-HANDOFF.md",
       "purpose": "Open at card end or at the size cap (~250 player messages). Write, validate, and send the handoff.",
       "order": 16,
-      "sha256": "9d6cf61ab6e4b5610c7bb447850ac14d884eb7083b24b9f3825be612cefa14a0"
+      "sha256": "557de359da5af51996fd6ded696c06b97b9ee03264db04e6b70328f5f94ae1b2"
     },
     {
       "id": "CB-DM-DOWNTIME-AND-ECONOMY",
@@ -238,38 +238,38 @@
     },
     {
       "id": "CB-BUILDER-LEVEL-SHEETS",
-      "version": "0.2.6",
+      "version": "0.2.7",
       "audience": "builder",
       "path": "supplies/builder/CB-BUILDER-LEVEL-SHEETS.md",
       "purpose": "Build party sheets at the player's start level and rescale the cards' fights to the same difficulty.",
-      "sha256": "440f402d0fddddb6683f2aec35a6e78b289b7bdd2019074c96cc159df74750e9"
+      "sha256": "6ee4d735987dae8675e3a74427185610b069b499b439d985348cb70714a28a37"
     },
     {
       "id": "CB-DM-COMBAT-MODE",
-      "version": "0.2.6",
+      "version": "0.2.7",
       "audience": "dm-ondemand",
       "path": "supplies/dm-ondemand/CB-DM-COMBAT-MODE.md",
       "purpose": "Open when a fight starts, or when the player changes how combat is played. Combat mode 1/2/3: turn-by-turn or auto combat.",
       "order": 28,
-      "sha256": "5294a64f6c2db0ccd033cd4b95da2630d2aab4f6cd7c5985fdd402bb9abb6011"
+      "sha256": "ec6c07ebe03b9f131c18fbd450ec5c2fc355f3815000903c789a171f893f9d1d"
     },
     {
       "id": "CB-DM-CAMPAIGN-END",
-      "version": "0.2.5",
+      "version": "0.2.9",
       "audience": "dm-ondemand",
       "path": "supplies/dm-ondemand/CB-DM-CAMPAIGN-END.md",
       "purpose": "Open when the FINAL card ends. The closing epilogue and the end-of-campaign choice (keep going / new campaign).",
       "order": 29,
-      "sha256": "d5cf137d139d16d5f132d9b9a6cc22299d4d6853088375be0ac393bd44bb2428"
+      "sha256": "0fe26f863a09fd7299db7ca6d810b523a3f86388ae0bcbb97361756549d8d845"
     },
     {
       "id": "CB-BUILDER-CAMPAIGN-END",
-      "version": "0.2.5",
+      "version": "0.2.9",
       "audience": "builder",
       "path": "supplies/builder/CB-BUILDER-CAMPAIGN-END.md",
       "purpose": "Builder phase 10. After the final card: closing epilogue, keep going (extend) or start a new campaign.",
       "order": 10,
-      "sha256": "ebb37ed970b297a8cd2f4623dafcfd0dc93ddf9157fbdf476fc7808e03b20e89"
+      "sha256": "e35422596cf851be403d930551621225d2d751e22eee68a90d54b64d5e915895"
     },
     {
       "id": "CB-BUILDER-NEW-CAMPAIGN",
@@ -288,6 +288,33 @@
       "purpose": "A campaign set in an earlier world: look up its places, people, history and gap with campaign.py get lore.",
       "order": 31,
       "sha256": "5d8a8f5acbdc30c0d330c8c35f188e5032bdea150394460e4b3ae65516996f6e"
+    },
+    {
+      "id": "CB-DM-BOSS-STAGES",
+      "version": "0.2.12",
+      "audience": "dm-ondemand",
+      "path": "supplies/dm-ondemand/CB-DM-BOSS-STAGES.md",
+      "purpose": "Open with COMBAT-MODE for any staged boss or set-piece fight: announce each shift, never skip a stage, dice stay honest.",
+      "order": 32,
+      "sha256": "17b657bd1f762a3ae666975e34c1fd02e6316a1a989e858168fc53385caf3cd0"
+    },
+    {
+      "id": "CB-DM-LEVEL-UP",
+      "version": "0.2.8",
+      "audience": "dm-ondemand",
+      "path": "supplies/dm-ondemand/CB-DM-LEVEL-UP.md",
+      "purpose": "Open when the party gains a level: one campaign.py levelup call per PC, choices asked, Hit Dice.",
+      "order": 33,
+      "sha256": "119a14da0a2b3a6c4fb0e75f85da1c3b03a79854b047a9a7384f2ca268662260"
+    },
+    {
+      "id": "CB-DM-DEATH-AND-RETCON",
+      "version": "0.2.12",
+      "audience": "dm-ondemand",
+      "path": "supplies/dm-ondemand/CB-DM-DEATH-AND-RETCON.md",
+      "purpose": "Open on a PC death, a total party kill, or your own mistake: replacement PCs, dice void, condition remove dead, clock-back.",
+      "order": 34,
+      "sha256": "5eb71d091455fe5deb8678f4bd93c8ca0c9dd991f3b4fc5244d387485e68e84b"
     }
   ]
 }

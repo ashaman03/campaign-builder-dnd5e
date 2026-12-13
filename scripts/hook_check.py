@@ -43,6 +43,21 @@ def party_goal(card_text):
     return out
 
 
+# 0.2.8 m10: a clear goal also reads as end / stop / bring back / recover / rescue / defeat / find / save / protect / escape
+WANT = re.compile(r"\b(want\w*|after|looking for|seek\w*|hoping|hope|goal|job|pay|paid|reward|coin|gold|work|earn|stake|end|ends|ending|stop\w*|"
+                  r"bring\w* back|recover\w*|rescu\w*|defeat\w*|find|finding|save|saving|protect\w*|escape\w*|free|reclaim\w*|avenge\w*|"
+                  r"destroy\w*|break\w*|deliver\w*|retriev\w*|track\w* down|hunt\w* down|clear\w*)\b", re.I)
+
+
+def want_problems(goal):
+    """0.2.8 m10: run by plan_cards.py validate, so a card whose goal hook_check would reject never passes the builder's gate."""
+    if not goal or "What they want" not in goal:
+        return []
+    if not WANT.search(goal["What they want"]):
+        return [f"Party goal 'What they want' has no clear goal word (want, job, reward, stop, rescue, recover, defeat...): '{goal['What they want'][:60]}'"]
+    return []
+
+
 def words(text):
     return {w for w in re.findall(r"[a-z][a-z'-]{3,}", text.lower()) if w not in STOP}
 
@@ -57,7 +72,6 @@ def hook_problems(welcome, card_text, party_names):
     low = body.lower()
     # why here: share content words with the card's own line.
     # what they want: the same, AND a stated want (a want/goal word), since scene words alone (gate, road) are not a goal.
-    WANT = re.compile(r"\b(want\w*|after|looking for|seek\w*|hoping|hope|goal|job|pay|paid|reward|coin|gold|work|earn|stake)\b", re.I)
     if "What they want" in goal and not WANT.search(body):
         probs.append("opening hook: 'What they want' missing (no stated goal, job, payoff or stake)")
     for field, need in (("Why here", 2), ("What they want", 1)):

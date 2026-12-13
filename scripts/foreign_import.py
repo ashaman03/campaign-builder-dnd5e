@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adapter: read a campaign this builder did NOT make (shaped like ~/campaigns/sample: canon.md with per-row Tag lines,
+"""Adapter: read a campaign this builder did NOT make (shaped like ~/campaigns/starter: canon.md with per-row Tag lines,
 npcs_index.json, state.json, map.md, lore.md, recap.md, sealed/ folder) READ-ONLY and produce the same world bible the builder's own
 campaigns export (revealed canon vs sealed lore), plus an import report of what could and could not be mapped.
 
@@ -16,7 +16,7 @@ Mapping (nothing is guessed; what does not fit is counted under 'unmapped' in th
   state.json: party names/levels/classes, items (notable ones), location and day, open threads. Read-only.
   sealed/*.md, plan-like arc files: sealed layer (count and file count only in the report).
   map.md mile matrix and lore.md headings: revealed (places and setting). recap.md: revealed.
-Files named *.bak*, archive/, tests/, drafts/, kim_requests/, rolllog.jsonl, state_archive.json, *.py are never read.
+Files named *.bak*, archive/, tests/, drafts/, player_requests/, rolllog.jsonl, state_archive.json, *.py are never read.
 """
 import argparse
 import json

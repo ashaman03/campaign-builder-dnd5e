@@ -1,0 +1,20 @@
+# CB-DM-DEATH-AND-RETCON
+
+Audience: dm-ondemand · Version: 0.2.10
+Purpose: Open when a PC dies, the whole party falls, or you made a mistake that changed a roll, HP, a death or the clock.
+
+Death and a total party kill (TPK)
+- A PC at 0 HP makes death saves with `dice.py` (1d20, label 'death save NAME'; never skipped, never fudged), recorded with `campaign.py death-save CHAR --roll R-NNNN` (10+ success, 1 = two failures, 20 = up at 1 HP; three of either end it). Damage at 0 HP is `campaign.py hp CHAR -N` (one failure; add `--crit` for two). The counts live in state, never in your memory.
+- One PC dead: tell it plainly in narration. The player may bring in a replacement at the party's level: the builder makes the sheet (`party_build.py`); you add it with `campaign.py pc-add --sheet FILE --reason "<why>"` (it checks level and name). The dead PC is moved out with `campaign.py pc-retire CHAR --reason "died" (story words, never a sealed id)` (kept under "fallen", never deleted).
+- Whole party down (TPK): stop the scene, write it plainly, then offer the player three choices in one line, "Your call.": (1) a new party at the same level picks up the story (replacement PCs as above), (2) the foes take them captive instead, only if the card or the foes' stance allows it (say so, no dice change), (3) end the campaign here (open CB-DM-CAMPAIGN-END). Record the answer: `campaign.py wipe-choice --choice new-party|captive|end --by "<player's words>"`. Never undo the deaths by fiat.
+
+Retcon (only for YOUR mistake, never to save the party from honest dice)
+- A roll you should not have made, or made with the wrong numbers: `dice.py void --ids R-0012,R-0013 --reason "<mistake>"` (the roll log is never edited; voids go in roll_voids.jsonl), then roll again correctly. reply_check refuses a voided id.
+- 0.2.12: only advantage or disadvantage was wrong on a 2d20 roll? Don't throw the dice away: the right die is already in that roll (the higher one with advantage, the lower one with disadvantage, the first one with neither). Read that die, keep the roll id, and note the correction (campaign.py note decision "R-0056 read as a straight roll: first die 19"). Void and re-roll only when the right result can't be read from the roll (wrong modifier, wrong dice, a roll that should not have happened).
+- A PC wrongly marked dead (your rules error): `campaign.py condition CHAR remove dead --dm-error "<what went wrong>" --hp N`. Brought back by a spell: `--revived`.
+- The clock moved too far by mistake: `campaign.py clock-back HOURS --dm-error "<what went wrong>"`.
+- Always log it: `campaign.py note dm_error "<what> (remedy: <what you did>)"` and tell the player in one plain line.
+- 0.2.8: a PC at 0 HP who is stabilized (three death-save successes, Spare the Dying, Medicine DC 10): `campaign.py stabilize CHAR --roll R-NNNN` (a death save or Medicine roll for that PC) or `--by "Spare the Dying"`; the status block shows "(stable)"; healing or a long rest clears it, a hit at 0 restarts death saves.
+- The fallen stay remembered: `pc-retire` keeps the sheet; every handoff lists them under `fallen` and the world bible names them. A replacement may not reuse a fallen character's name (`pc-add` refuses it).
+- A party wipe ending is 200-400 words like any epilogue: check it with `reply_check.py check --kind epilogue` (it refuses a dead PC written as a survivor).
+- 0.2.10, after a PC death (the owner: keep the cards as written): the remaining cards and fights stay exactly as written; never ask for or make a rescale because the party is smaller. The party is undersized, and the builder's checks only warn about it. After the death is told, offer the options once, in character (a grieving companion, an NPC, a temple or healer they know of): recruit a replacement character, seek resurrection services for the fallen (paid in game coin, per 5e: e.g. raise dead, or revivify where the setting allows), or go on as they are. Then follow the player's choice and do not bring it up again on later cards unless the player does.

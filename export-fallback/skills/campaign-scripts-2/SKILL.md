@@ -1,8 +1,8 @@
 ---
 name: campaign-scripts-2
-description: Packed source of the Campaign Builder scripts, part 2 of 14. Use only on first run when the template import did not carry script files; the builder writes them to the box from here.
+description: Packed source of the Campaign Builder scripts, part 2 of 20. Use only on first run when the template import did not carry script files; the builder writes them to the box from here.
 ---
-# Campaign scripts, packed (Q2 fallback, part 2 of 14)
+# Campaign scripts, packed (Q2 fallback, part 2 of 20)
 
 Template-export fallback only. Use this ONLY if the template import did not bring the home's files (check:
 `ls $CB_HOME/scripts/campaign.py $CB_HOME/supplies/manifest.json`; `CB_HOME` defaults to `~/campaign-builder`). If the files
@@ -18,915 +18,745 @@ are there, do nothing. The normal install needs no skills at all.
 4. Run `python3 $CB_HOME/scripts/bootstrap.py check` (verifies scripts and supply sha256).
 5. Delete `$CB_HOME/skill_parts/` afterwards (it is a copy).
 
-<!-- FILE: scripts/card_check.py sha256=a836db6f3417c3707911be38c5180c8fc4af9b4844d97c7c81ab6af29255eabb -->
+<!-- FILE: scripts/campaign.py sha256=d3f00d7cf01e5f9db199c37843ca8e77ffd4a296994002d7afa2c603493725d8 part=1/2 -->
 ~~~~~~python
 #!/usr/bin/env python3
-"""How each card is tested before it goes to a DM (interview question `card_testing`; setting `card_testing` in settings.json).
+"""Campaign state store. The ONLY way state changes. Atomic writes, a change log line per change,
+and check-state after every change. Counts and facts come from here, never from memory.
 
-  1 full   the sandbox playthrough + scorer (qa_run.py / qa_harness.py): slower, more usage, best tone and fight-feel feedback.
-  2 quick  (DEFAULT) no playthrough; scripted checks only, about a minute.
-  3 none   no testing; ONLY the integrity checks run.
-
-  card_check.py --root R show                         the setting and what each mode runs
-  card_check.py --root R set quick|full|none|1|2|3 --by "player's words"   change it (logged in shared/settings_log.jsonl)
-  card_check.py --root R gate --card 02 [--left PCT]  run what the mode (after the usage guard) calls for.
-        quick/none: on a pass, journals QA then QA_PASSED (reason says which mode); on a fail, journals QA_FAILED and lists problems.
-        full: runs the quick checks first, then says to run the playthrough (it does not journal; qa_run.py score does).
-  card_check.py --root R checks --card 02 [--only integrity]   run the checks without touching the journal
-
-ALWAYS RUN (every mode, not optional): integrity = state/roll-log consistency (campaign.py check-state), NPC registry vs canon
-  (names, pronouns, gender, alive), every NPC mention on the card matches the registry, sealed pointers resolve and GM-only lines have
-  a trigger, the card's player-safe text shares no 7-word run with its sealed text (spoiler guard), no other card's sealed file is in
-  the DM folder, and the DM's always-read kit (dm-all + rules profile, as assembled) is under 16,000 bytes.
-QUICK ADDS: card structure and size, fight budget vs difficulty band, fights per card vs the fight_pacing/story ratio, the opening hook
-  section (Party goal: why here / what they want / thoughts / first moves), and a trivializer warning (a fight whose foes burn or are
-  fire-vulnerable against a party with fire spells; a warning, never a blocker).
-Low plan usage (usage_guard.py) turns a full test into a quick check. It never makes a card leaner.
+Party/shared:  init, status, session --brief, check-state, snapshot
+Characters:    hp, use-item, item-add, item-remove, slot, feature [--restore], condition, gold, rest, levelup, hd
+               levelup CHAR --to-level 4 --asi STR+2 [--feat X] [--cantrip X] [--add-spells a,b] [--prepare a,b] [--hp rolled --hp-roll R-0042]
+                 (0.2.7: recomputes level, proficiency, ability mods, saves, skills, attacks, DCs, slots, features, crit range, Sneak Attack,
+                 Hit Dice; prints every change. --slots "1:4,2:2" overrides slots. Old form --class-label/--hp-max-add still works.)
+               hd CHAR --roll R-0042        spend Hit Dice on a short rest (the roll is "NdX+CON*N", rolled with dice.py first)
+               rest long [--until 7]        one long rest per 24 in-game hours; prints the wake time
+               condition CHAR remove dead --dm-error "why" --hp N | --revived "Revivify, R-0101"
+               pc-retire CHAR --reason "..."  /  pc-add --sheet FILE --reason "..."   (death and replacement: CB-DM-DEATH-AND-RETCON)
+               clock-back HOURS --dm-error "why"   (the only way the clock moves back: a DM error, logged)
+Party:         gold shared 2gp5sp --spend (gp/sp/cp, exact; plain number = gp), supply, mount-add, mount-remove,
+               loose-gear-drop (item-add of a loose item takes it off the loose list by itself;
+               item-remove drops an equipment row at qty 0)
+               hp-max-reduce CHAR N --source "Wight life drain, R-0042"   (0.2.8 M1: max HP loss; a long rest restores it)
+               stabilize CHAR --roll R-0042 | --by "Spare the Dying" | --by "Medicine DC 10, R-0043"   (0.2.8 m22)
+Bosses:        boss-stage FIGHT STAGE --card NN --boss-hp N --rounds N   (0.2.8 m40 + D11: records the stage and boss HP in state,
+                 and at a stage change rolls the automatic power-up when the party is smashing the boss; difficulty.py POWERUP_*)
+               boss-loot FIGHT      (0.2.8 D11: the loot upgrade for the power-ups that fired; add it to the card's rewards)
+               boss-end FIGHT --outcome won|fled|lost   (closes the fight record)
+World:         clock, travel-start, travel-progress, move, npc-add, npc-meet, npc-update, thread-add, thread-close
+Card notes:    note <kind> TEXT   (kinds: decision, ruling, dm_error, deviation, do_not_invent, tone, sealed_seen)
 """
 import argparse
+import copy
 import json
 import re
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cb_common import append_jsonl, campaign_root, cb_home, now_iso, paths, read_json, settings  # noqa: E402
+from cb_common import (append_jsonl, atomic_write_json, campaign_root, ensure_layout, now_iso,  # noqa: E402
+                       paths, read_json, read_jsonl, sha256_file, sha256_text)
 
-MODES = {"1": "full", "2": "quick", "3": "none"}
-NAMES = {"full": "1", "quick": "2", "none": "3"}
-DEFAULT = "quick"
-INTEGRITY_PREFIXES = ("GM-only line", "pointer to missing sealed", "NPC-")
-SHINGLE = 7
-
-
-def parse_mode(text):
-    """0.2.6: a negated mode word does not count ("I don't want a full test, just quick" -> quick); two live modes -> ask again."""
-    s = " ".join(str(text).strip().lower().replace("’", "'").split())
-    if s in MODES:
-        return MODES[s]
-    neg = re.compile(r"\b(not|no|never|don'?t|do not|without|skip the|rather not|instead of)\b[^.,;]{0,25}$")
-    found = []
-    for w, m in (("full", "full"), ("playthrough", "full"), ("quick", "quick"), ("scripted", "quick"), ("none", "none"),
-                 ("skip it", "none"), ("skip test", "none"), ("skip testing", "none"), ("no test", "none"), ("don't test", "none"), ("no testing", "none")):
-        for mm in re.finditer(re.escape(w), s):
-            if m != "none" and neg.search(s[:mm.start()]):
-                continue
-            found.append(m)
-    if not found:
-        found = [MODES[d] for d in re.findall(r"\b([123])\b", s)]
-    if len(set(found)) == 1:
-        return found[0]
-    raise ValueError(f"could not read a testing mode (full, quick or none) from '{text}'")
+NOTE_KINDS = {
+    "decision": "player_decisions", "ruling": "rulings", "dm_error": "dm_errors_corrected",
+    "deviation": "deviations_from_card", "do_not_invent": "do_not_invent", "tone": "tone_notes",
+    "sealed_seen": "sealed_in_play",
+}
+COIN_RE = __import__("re").compile(r"(\d+)\s*(gp|sp|cp)", __import__("re").I)
+COIN_CP = {"gp": 100, "sp": 10, "cp": 1}
 
 
-def mode_in_force(root):
-    v = settings(root).get("card_testing", DEFAULT)
-    try:
-        return parse_mode(v)
-    except ValueError:
-        return DEFAULT
+CONSUMABLE = re.compile(r"\b(potion|scroll|elixir|philter|philtre)\b", re.I)  # 0.2.9: loot that use-item spends
 
 
-def _norm_words(t):
-    return re.sub(r"[^a-z0-9' ]+", " ", t.lower().replace("’", "'")).split()
+def parse_coin(text):
+    """'2gp5sp' -> 250 (copper). A plain integer means gp. Never rounds: 2 gp 5 sp is exactly 250 cp."""
+    s = str(text).strip().lstrip("+-")
+    if s.isdigit():
+        return int(s) * 100
+    hits = COIN_RE.findall(s)
+    if not hits or COIN_RE.sub("", s).replace(",", "").strip():
+        raise SystemExit(f"ERROR: cannot read amount '{text}'. Use e.g. 3gp, 5sp, 2gp5sp, or a whole number of gp")
+    return sum(int(n) * COIN_CP[u.lower()] for n, u in hits)
 
 
-def player_safe_text(card_text):
-    """The card minus lines that are GM-only/sealed pointers (those may mention sealed headings but not their text)."""
-    keep = [l for l in card_text.splitlines() if "GM-only:" not in l and "Sealed:" not in l and "lookup gm" not in l and not l.lstrip().startswith("- Guard")]
-    return "\n".join(keep)
+def coin_total_cp(d):
+    return d.get("gold", 0) * 100 + d.get("sp", 0) * 10 + d.get("cp", 0)
 
 
-KIT_CAP = 16000
-
-
-def kit_bytes(root, card):
-    """0.2.6: bytes the DM reads at every session start = always-read kit files (not on demand) + the rules profile.
-    Measured on the real kit (dm/dmNN/kit) when it exists, else on what spawn would assemble (pinned dm-all + shared/rules_profile.md)."""
-    P = paths(root)
-    kd = P["dm"] / f"dm{card}" / "kit"
-    km = read_json(kd / "kit_manifest.json")
-    if km:
-        tot = sum((kd / f"{i['id']}.md").stat().st_size for i in km["items"] if i["audience"] != "dm-ondemand" and (kd / f"{i['id']}.md").exists())
-        return tot, f"assembled kit {kd}"
-    ver = (read_json(P["lifecycle"], {}) or {}).get("supplies_version")
-    snap = P["supplies_pinned"] / ver if ver else None
-    if snap and (snap / "manifest.json").exists():
-        base = sum((snap / i["path"].split("/", 1)[1]).stat().st_size for i in read_json(snap / "manifest.json")["items"] if i["audience"] == "dm-all")
-        src = f"pinned {ver} dm-all"
-    else:
-        m = read_json(cb_home() / "supplies" / "manifest.json") or {"items": []}
-        base = sum((cb_home() / i["path"]).stat().st_size for i in m["items"] if i["audience"] == "dm-all")
-        src = "installed dm-all"
-    rp = P["shared"] / "rules_profile.md"
-    extra = rp.stat().st_size if rp.is_file() else 0
-    return base + extra, f"{src} {base} + rules profile {extra}"
-
-
-def integrity(root, card):
-    """-> list of problems (empty = ok)."""
-    from campaign import check_state  # noqa
-    from plan_cards import card_paths, front_matter, party_size, validate_card, sealed_sections  # noqa
-    P = paths(root)
-    probs = []
-    st = read_json(P["state"])
-    if st is None:
-        probs.append("no shared/state.json")
-    else:
-        npcs = (read_json(P["npc_shared"], {"npcs": []}) or {"npcs": []})["npcs"]
-        probs += [f"state: {p}" for p in check_state(st, npcs)]
-        canon = {n["id"]: n for n in (read_json(P["canon"] / "npc_registry.json", {"npcs": []}) or {"npcs": []})["npcs"]}
-        for n in npcs:
-            c = canon.get(n["id"])
-            if c:
-                for f in ("name", "pronouns", "gender"):
-                    if c.get(f) is not None and n.get(f) != c.get(f):
-                        probs.append(f"registry: {n['id']} {f} is {n.get(f)!r} in the shared registry but {c.get(f)!r} in the canon")
-                if c.get("alive") is False and n.get("alive") is True:
-                    probs.append(f"registry: {n['id']} is dead in the canon but alive in the shared registry")
-    c, s = card_paths(root, card)
-    card_text = c.read_text(encoding="utf-8")
-    sealed_text = s.read_text(encoding="utf-8") if s.exists() else ""
-    canon_reg = read_json(P["canon"] / "npc_registry.json", {"npcs": []})
-    errs = validate_card(card_text, sealed_text, canon_reg, party_size(root))
-    probs += [e for e in errs if e.startswith(INTEGRITY_PREFIXES)]
-    # spoiler guard: the player-safe text must not repeat sealed text
-    sh = set()
-    for body in sealed_sections(sealed_text).values():
-        w = _norm_words(body)
-        sh |= {" ".join(w[i:i + SHINGLE]) for i in range(max(0, len(w) - SHINGLE + 1))}
-    w = _norm_words(player_safe_text(card_text))
-    hit = [" ".join(w[i:i + SHINGLE]) for i in range(max(0, len(w) - SHINGLE + 1)) if " ".join(w[i:i + SHINGLE]) in sh]
-    if hit:
-        probs.append(f"spoiler guard: the card's player-safe text repeats sealed text ('{hit[0][:50]}...')")
-    d = P["dm"]
-    if d.is_dir():
-        for dd in sorted(d.glob("dm*")):
-            if dd.name != f"dm{card}":
-                continue
-            sf = dd / "sealed.md"
-            if sf.exists():
-                own = set(sealed_sections(sealed_text))
-                extra = set(sealed_sections(sf.read_text(encoding="utf-8"))) - own
-                if extra:
-                    probs.append(f"spoiler guard: {dd.name}/sealed.md has headings that are not card {card}'s: {sorted(extra)[:3]}")
-    kb, detail = kit_bytes(root, card)
-    if kb > KIT_CAP:
-        probs.append(f"kit: the DM's always-read kit is {kb} bytes ({detail}); cap {KIT_CAP:,}. Shorten the rules profile "
-                     "(rules_profile.py build fits it to the room left) or the supplies")
-    return probs
-
-
-def quick(root, card):
-    """-> (problems, warnings) for the quick-check layer (beyond integrity)."""
-    from hook_check import party_goal, FIELDS  # noqa
-    from plan_cards import card_paths, front_matter, validate, sealed_sections  # noqa
-    probs, warns = [], []
-    from plan_cards import tier_mix_problems  # noqa
-    errs = validate(root, card)
-    probs += [e for e in errs if not e.startswith(INTEGRITY_PREFIXES)]
-    probs += tier_mix_problems(root)
-    c, s = card_paths(root, card)
-    text = c.read_text(encoding="utf-8")
-    lc = read_json(paths(root)["lifecycle"], {}) or {}
-    legacy = lc.get("campaign_id") == "legacy-test-01" or (front_matter(text) or {}).get("pre_024") == "true"
-    pg = party_goal(text)
-    if not legacy:
-        if pg is None:
-            probs.append("opening hook: the card has no '## Party goal (player-safe)' section")
+def set_coin_total(d, cp):
+    d["gold"], rest = divmod(cp, 100)
+    sp, c = divmod(rest, 10)
+    for k, v in (("sp", sp), ("cp", c)):
+        if v:
+            d[k] = v
         else:
-            missing = [f for f in FIELDS if f not in pg]
-            if missing:
-                probs.append(f"opening hook: Party goal is missing {missing}")
-    sealed = s.read_text(encoding="utf-8") if s.exists() else ""
-    st = read_json(paths(root)["state"], {}) or {}
-    fire = any("fire" in " ".join(map(str, c_.get("spell_list", []) + c_.get("prepared_spells", []) + c_.get("features", []))).lower() or "Fireball" in json.dumps(c_) for c_ in st.get("party", []) if isinstance(c_, dict))
-    for h, body in sealed_sections(sealed).items():
-        if h.startswith("FIGHT_") and fire and re.search(r"burn easily|flammable|vulnerab\w* to fire|fire[- ]vulnerab", body, re.I):
-            warns.append(f"{h}: foes burn or are fire-vulnerable and the party has fire spells; the fight may be trivial (tune it or add a counter)")
-    return probs, warns
+            d.pop(k, None)
 
 
-def run_checks(root, card, only_integrity=False):
-    t0 = time.time()
-    ip = integrity(root, card)
-    qp, qw = ([], []) if only_integrity else quick(root, card)
-    return {"integrity_problems": ip, "quick_problems": qp, "warnings": qw, "seconds": round(time.time() - t0, 2)}
-
-
-def effective_mode(root, left=None):
-    setting = mode_in_force(root)
-    from usage_guard import decide
-    if setting == "full":
-        d = decide(root, "full_test", left)
-        if d["action"] == "downgrade_to_quick_check":
-            return setting, "quick", d["line"]
-    return setting, setting, ""
-
-
-def gate(root, card, left=None):
-    from lifecycle import add_step, last, load
-    setting, eff, line = effective_mode(root, left)
-    r = run_checks(root, card, only_integrity=(eff == "none"))
-    r.update({"setting": setting, "mode": eff, "downgrade_line": line, "card": card})
-    ok = not r["integrity_problems"] and not r["quick_problems"]
-    r["passed"] = ok
-    if eff == "full":
-        r["next"] = (f"checks passed; now run the full test: qa_run.py prepare --card {card}, play it with qa_harness.py, then qa_run.py score"
-                     if ok else "fix these first (they are cheap to fix before spending a full test)")
-        return r
-    lc = load(root)
-    j = last(lc)
-    if ok:
-        if j and j["card"] == card and j["step"] in ("PLANNED", "REVISED"):
-            add_step(root, "QA", card)
-        j = last(load(root))
-        if j and j["card"] == card and j["step"] == "QA":
-            add_step(root, "QA_PASSED", card, reason=f"card check ({eff}); integrity and spoiler checks ran")
-        j = last(load(root))
-        if j and j["card"] == card and j["step"] == "QA_PASSED":
-            r["next"] = f"QA_PASSED journaled for card {card} ({'integrity checks only' if eff == 'none' else eff + ' check'}). spawn_dm.py prepare --card {card}"
-        else:
-            r["next"] = (f"checks passed but nothing was journaled: card {card} is not at PLANNED or REVISED "
-                         f"(journal says {j['step'] if j else 'empty'}); step it there first, then gate again")
-            r["journaled"] = False
-    else:
-        if j and j["card"] == card and j["step"] in ("PLANNED", "REVISED"):
-            add_step(root, "QA", card)
-        j = last(load(root))
-        if j and j["card"] == card and j["step"] == "QA":
-            add_step(root, "QA_FAILED", card, reason="card check failed: " + "; ".join((r["integrity_problems"] + r["quick_problems"])[:3])[:300])
-        r["next"] = "fix the problems, then gate again"
-    return r
-
-
-def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("show")
-    s = sub.add_parser("set"); s.add_argument("mode"); s.add_argument("--by", required=True)
-    g = sub.add_parser("gate"); g.add_argument("--card", required=True); g.add_argument("--left", type=float)
-    c = sub.add_parser("checks"); c.add_argument("--card", required=True); c.add_argument("--only", choices=["integrity"])
-    a = ap.parse_args(argv)
-    root = campaign_root(a.root)
-    if a.cmd == "show":
-        print(f"card_testing = {mode_in_force(root)} (1 full, 2 quick [default], 3 none)")
-        print("always runs: integrity (state, registry vs canon, sealed pointers, spoiler guard, kit size)")
-        print("quick adds: structure, fight budget, fights per card, opening hook, trivializer warning")
-        print("full adds: the sandbox playthrough and scorer (more usage); low plan usage turns it into a quick check")
-        return 0
-    if a.cmd == "set":
-        try:
-            m = parse_mode(a.mode)
-        except ValueError as e:
-            raise SystemExit(f"ERROR: {e}")
-        f = root / "settings.json"
-        st = read_json(f, {}) or {}
-        old = st.get("card_testing", DEFAULT)
-        st["card_testing"] = m
-        from cb_common import atomic_write_json
-        atomic_write_json(f, st)
-        append_jsonl(root / "shared" / "settings_log.jsonl", {"at": now_iso(root), "setting": "card_testing", "from": old, "to": m, "by": a.by})
-        print(f"card_testing: {old} -> {m}"); return 0
-    if a.cmd == "checks":
-        r = run_checks(root, a.card, a.only == "integrity")
-        print(json.dumps(r, indent=2))
-        return 1 if r["integrity_problems"] or r["quick_problems"] else 0
-    r = gate(root, a.card, a.left)
-    print(json.dumps(r, indent=2))
-    if r["downgrade_line"]:
-        print("TELL THE PLAYER: " + r["downgrade_line"])
-    return 0 if r["passed"] else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
-~~~~~~
-
-<!-- FILE: scripts/cb_common.py sha256=4c6f47df0f62bf36a67d506fc487e5b56e4cee0ff211745c1b2828338dc57726 -->
-~~~~~~python
-"""Shared helpers for the Campaign Builder for D&D 5e scripts. Plain Python 3, stdlib only, no network."""
-import hashlib
-import json
-import os
-import tempfile
-from datetime import datetime
-from pathlib import Path
-
-try:
-    from zoneinfo import ZoneInfo
-except ImportError:  # pragma: no cover
-    ZoneInfo = None
-
-SCHEMA_VERSION = 1
-
-
-def campaign_root(arg=None):
-    """Root of one campaign: --root, else $CAMPAIGN_ROOT, else ~/campaigns/default."""
-    r = arg or os.environ.get("CAMPAIGN_ROOT") or str(Path.home() / "campaigns" / "default")
-    return Path(r).expanduser().resolve()
-
-
-def cb_home():
-    """The installed home (holds scripts/ and supplies/): $CB_HOME, else the folder above scripts/."""
-    return Path(os.environ.get("CB_HOME") or Path(__file__).resolve().parent.parent).expanduser().resolve()
-
-
-def read_json(path, default=None):
-    p = Path(path)
-    if not p.exists():
-        return default
-    with p.open(encoding="utf-8") as f:
-        return json.load(f)
-
-
-def atomic_write_text(path, text):
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=p.name + ".", suffix=".part")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, p)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-
-
-def atomic_write_json(path, obj):
-    atomic_write_text(path, json.dumps(obj, indent=2, ensure_ascii=False, sort_keys=False) + "\n")
-
-
-def append_jsonl(path, obj):
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with p.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(obj, ensure_ascii=False, sort_keys=True) + "\n")
-        f.flush()
-        os.fsync(f.fileno())
-
-
-def read_jsonl(path):
-    p = Path(path)
-    if not p.exists():
-        return []
-    out = []
-    with p.open(encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                out.append(json.loads(line))
+def coin_label(d):
+    out = f"{d.get('gold', 0)} gp"
+    if d.get("sp"):
+        out += f" {d['sp']} sp"
+    if d.get("cp"):
+        out += f" {d['cp']} cp"
     return out
 
 
-def sha256_file(path):
-    h = hashlib.sha256()
-    with Path(path).open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
+PRONOUN_GENDER = {"he/him": "male", "she/her": "female", "they/them": "nonbinary"}
 
 
-def sha256_text(text):
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+def time_label(hour):
+    h = hour % 24
+    if 5 <= h < 7:
+        return "dawn"
+    if 7 <= h < 11:
+        return "morning"
+    if 11 <= h < 14:
+        return "midday"
+    if 14 <= h < 17:
+        return "afternoon"
+    if 17 <= h < 20:
+        return "dusk"
+    return "night"
 
 
-def settings(root):
-    s = read_json(Path(root) / "settings.json", {}) or {}
-    s.setdefault("timezone", "UTC")
-    s.setdefault("watchdog_enabled", False)
-    s.setdefault("watchdog_threshold_minutes", 60)
-    s.setdefault("dm_message_cap", 250)
-    s.setdefault("dice_companion_url", "")
-    return s
+class Store:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.p = paths(root)
+
+    # ---------- io ----------
+    def load(self):
+        s = read_json(self.p["state"])
+        if s is None:
+            raise SystemExit("ERROR: no state.json; run init first")
+        return s
+
+    def notes(self):
+        return read_json(self.p["notes"], None) or empty_notes()
+
+    def save(self, state, op, args, before_sha):
+        problems = check_state(state, self.npcs())
+        if problems:
+            raise SystemExit("ERROR: change refused, state would be invalid:\n  " + "\n  ".join(problems))
+        prev_clock = self.load()["location"]["clock_hours"] if self.p["state"].exists() else None
+        if prev_clock is not None and state["location"]["clock_hours"] < prev_clock and op != "clock-back":
+            raise SystemExit("ERROR: change refused, the clock never moves backward")
+        atomic_write_json(self.p["state"], state)
+        append_jsonl(self.p["state_log"], {"at": now_iso(self.root), "op": op, "args": args,
+                                           "before": before_sha, "after": sha256_file(self.p["state"])})
+
+    def npcs(self):
+        return read_json(self.p["npc_shared"], {"npcs": []})["npcs"]
+
+    def char(self, state, cid):
+        for c in state["party"]:
+            if c["id"] == cid.lower():
+                return c
+        raise SystemExit(f"ERROR: no character '{cid}'. Party: {', '.join(c['id'] for c in state['party'])}")
 
 
-def now_iso(root=None, tz=None):
-    tzname = tz or (settings(root)["timezone"] if root else "UTC")
-    if ZoneInfo:
-        return datetime.now(ZoneInfo(tzname)).isoformat(timespec="seconds")
-    return datetime.now().astimezone().isoformat(timespec="seconds")
+def empty_notes():
+    return {"player_decisions": [], "rulings": [], "dm_errors_corrected": [], "deviations_from_card": [],
+            "do_not_invent": [], "tone_notes": "", "sealed_in_play": []}
 
 
-def paths(root):
-    r = Path(root)
-    return {
-        "root": r,
-        "builder": r / "builder",
-        "cards": r / "builder" / "cards",
-        "sealed": r / "builder" / "sealed",
-        "canon": r / "builder" / "canon",
-        "qa": r / "builder" / "qa",
-        "lifecycle": r / "builder" / "lifecycle.json",
-        "supplies_pinned": r / "builder" / "supplies_pinned",
-        "shared": r / "shared",
-        "state": r / "shared" / "state.json",
-        "state_log": r / "shared" / "state_log.jsonl",
-        "rolllog": r / "shared" / "rolllog.jsonl",
-        "notes": r / "shared" / "card_notes.json",
-        "npc_shared": r / "shared" / "npc_registry.json",
-        "map_times": r / "shared" / "map_times.md",
-        "rulings": r / "shared" / "rulings.md",
-        "sealed_opened": r / "shared" / "sealed_opened.jsonl",
-        "dm": r / "dm",
-        "handoffs": r / "handoffs",
-        "recaps": r / "recaps",
-        "archive": r / "archive",
-    }
-
-
-def ensure_layout(root):
-    p = paths(root)
-    for k in ("builder", "cards", "sealed", "canon", "qa", "shared", "dm", "handoffs", "recaps", "archive"):
-        p[k].mkdir(parents=True, exist_ok=True)
-    return p
-
-
-def die(msg, code=1):
-    import sys
-    print(f"ERROR: {msg}", file=sys.stderr)
-    raise SystemExit(code)
-~~~~~~
-
-<!-- FILE: scripts/combat_mode.py sha256=1a5cd8bfe6dbfcc0c9e4985eb4bf7853043ef78eb217acea7ab6f6532a03c5a4 -->
-~~~~~~python
-#!/usr/bin/env python3
-"""Combat mode: how fights are played. A campaign setting (settings.json "combat_mode"), default 1.
-
-  1 = play out combat every turn (higher token use)
-  2 = play out every turn for bosses; auto combat for other fights, based on the player's given strategy
-  3 = all combat is auto combat, based on the opening strategy
-A boss is a fight whose sealed `fight:` line has "boss": true.
-
-The interview question is `fight_pacing` (reworked 0.2.4, player request), asked on both Standard and Custom.
-Its answer is mapped to combat_mode when the interview is recorded. Old answers map too:
-"one pass; boss fights turn-by-turn" = 2; "turn-by-turn" = 1; "one pass" alone = 3.
-
-  combat_mode.py --root R show                      the mode in force, and the rule for this fight
-  combat_mode.py --root R set 2 --by "player said so"   change it (logged in shared/settings_log.jsonl; settings.json only)
-  combat_mode.py --root R fight FIGHT_01_A          how to run that fight under the mode in force (turn-by-turn or auto)
-
-The DM never asks the player which mode to use at a fight: it reads the setting. The player may change it anytime by saying so.
-"""
-import argparse
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cb_common import append_jsonl, campaign_root, now_iso, paths, read_json  # noqa: E402
-
-MODES = {
-    "1": "play out combat every turn (higher token use)",
-    "2": "play out every turn for bosses; auto combat for other fights, based on the player's given strategy",
-    "3": "all combat is auto combat, based on the opening strategy",
-}
-WORDS = {"one": "1", "two": "2", "three": "3"}
-
-
-def parse_mode(text):
-    """'2', 'option 2', 'two' -> '2'. Raises ValueError otherwise."""
-    import re
-    s = str(text).strip().lower()
-    if re.search(r"\bone[- ]pass\b", s):
-        raise ValueError("free-text pacing answer; see mode_from_answer")
-    s = re.sub(r"\b(" + "|".join(WORDS) + r")\b", lambda w: WORDS[w.group(1)], s)
-    m = re.findall(r"\b([123])\b", s)
-    if len(set(m)) != 1:
-        raise ValueError(f"could not read a combat mode (1, 2 or 3) from '{text}'")
-    return m[0]
-
-
-def mode_from_answer(text):
-    """Map a fight_pacing answer (new '1|2|3' or old free text) to a mode. Raises ValueError if unclear."""
-    import re
-    s = str(text).strip().lower()
-    try:
-        return parse_mode(s)
-    except ValueError:
-        pass
-    boss_tbt = bool(re.search(r"boss\w*.*(turn[- ]by[- ]turn|every turn)", s))
-    one_pass = "one pass" in s or "one-pass" in s or "auto" in s
-    if one_pass and boss_tbt:
-        return "2"
-    if one_pass:
-        return "3"
-    if re.search(r"turn[- ]by[- ]turn|every turn", s):
-        return "1"
-    raise ValueError(f"could not read a combat mode (1, 2 or 3) from '{text}'")
-
-
-def interview_mode(root):
-    iv = read_json(paths(root)["builder"] / "interview.json", None)
-    if not iv:
-        return None
-    ans = (iv.get("answers") or {}).get("fight_pacing")
-    if not ans:
-        return None
-    try:
-        return mode_from_answer(ans["value"])
-    except ValueError:
-        return None
-
-
-def get_mode(root):
-    """settings.json combat_mode, else the interview's fight_pacing answer (read only), else 1."""
-    s = read_json(Path(root) / "settings.json", {}) or {}
-    v = str(s.get("combat_mode", ""))
-    if v in MODES:
-        return v
-    return interview_mode(root) or "1"
-
-
-def set_mode(root, mode, by):
-    from cb_common import atomic_write_json
-    mode = parse_mode(mode)
-    p = Path(root) / "settings.json"
-    s = read_json(p, {}) or {}
-    before = get_mode(root)
-    s["combat_mode"] = mode
-    atomic_write_json(p, s)
-    append_jsonl(paths(root)["shared"] / "settings_log.jsonl",
-                 {"at": now_iso(root), "key": "combat_mode", "before": before, "after": mode, "by": by})
-    return before, mode
-
-
-def fight_is_boss(root, heading):
-    import re
-    for f in sorted((paths(root)["dm"]).glob("dm*/sealed.md")) + sorted(paths(root)["sealed"].glob("card_*.md")):
-        text = f.read_text(encoding="utf-8")
-        m = re.search(rf"^## {re.escape(heading)}\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
-        if m:
-            j = re.search(r"^fight: (\{.*\})\s*$", m.group(1), re.M)
-            if j:
-                import json
-                return bool(json.loads(j.group(1)).get("boss"))
-    raise ValueError(f"no fight block {heading}")
-
-
-def how(mode, boss):
-    if mode == "1" or (mode == "2" and boss):
-        return "turn-by-turn"
-    return "auto"
-
-
-def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("show")
-    st = sub.add_parser("set"); st.add_argument("mode"); st.add_argument("--by", required=True, help="who asked for the change, in words")
-    fg = sub.add_parser("fight"); fg.add_argument("heading")
-    a = ap.parse_args(argv)
-    root = campaign_root(a.root)
-    try:
-        if a.cmd == "show":
-            m = get_mode(root)
-            src = "settings.json" if str((read_json(Path(root) / "settings.json", {}) or {}).get("combat_mode", "")) in MODES else (
-                "interview fight_pacing" if interview_mode(root) else "default")
-            print(f"combat_mode {m}: {MODES[m]} (from {src})")
-        elif a.cmd == "set":
-            b, m = set_mode(root, a.mode, a.by)
-            print(f"combat_mode {b} -> {m}: {MODES[m]}")
-        elif a.cmd == "fight":
-            m = get_mode(root)
-            boss = fight_is_boss(root, a.heading)
-            print(f"{a.heading}: {'boss' if boss else 'not a boss'}; combat_mode {m}; run it {how(m, boss)}")
-    except ValueError as ex:
-        print(f"ERROR: {ex}", file=sys.stderr)
-        return 2
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
-~~~~~~
-
-<!-- FILE: scripts/dice.py sha256=bd60283c4fd5754bc6daf4b2faad8b9f3d8e0b82534231d357bf47c545406d39 -->
-~~~~~~python
-#!/usr/bin/env python3
-"""Honest dice. Every roll uses the OS random source, is logged BEFORE it is printed,
-and the log is hash-chained so edits or deletions are detectable.
-
-  dice.py roll "1d20+5" --label "Bram attack vs wolf"
-  dice.py roll "1d8+3" --label "Bram longsword damage" --for R-0004   (crit doubles dice if R-0004 was a nat 20)
-  dice.py roll "3d6" --label "Nessa Sneak Attack damage" --for R-0004  (a second damage piece on the SAME attack: its own roll,
-                                                                         its own label; up to 4 pieces per attack)
-  dice.py total R-0004                  weapon + Sneak Attack + ... for that attack, each piece listed, one sum to apply
-  dice.py roll "1d20+7" --label "Bram attack vs wolf" --who bram     (a label with the word "attack", or --attack, on a party member's roll:
-                                                                      the crit range comes from the sheet; Champion Improved Critical = 19-20)
-  dice.py roll "1d20+7" --label "Bram attack vs wolf" --crit-range 19   (explicit crit range 18-20; a crit doubles EVERY damage piece)
-  dice.py roll "2d20kh1+4" --label "Nessa Stealth (advantage)"
-  dice.py paste "1d20+3" --results 14 --label "player-rolled Perception"
-  dice.py show [-n 10]     dice.py verify
-  dice.py crit-range bram  prints the crit range on that sheet (20, or 19 with Improved Critical)
-Cite only roll ids rolled THIS turn; `reply_check.py` rejects an id from an earlier turn.
-"""
-import argparse
-import hashlib
-import json
-import re
-import secrets
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cb_common import append_jsonl, campaign_root, now_iso, paths, read_json, read_jsonl  # noqa: E402
-
-_RNG = secrets.SystemRandom()
-TERM = re.compile(r"([+-])?\s*(?:(\d*)d(\d+)(?:(kh|kl)(\d+))?|(\d+))", re.I)
-MAX_DICE = 100
-MAX_SIDES = 1000
-MAX_RIDERS = 4  # damage pieces on one attack: weapon + Sneak Attack + smite/rider + one more
-MIN_CRIT_RANGE = 18  # 2014 PHB: Champion 19 (Improved Critical), 18 only with Superior Critical (level 15, out of table range)
-
-
-def parse(notation):
-    s = notation.replace(" ", "")
-    if not s:
-        raise ValueError("empty notation")
-    pos, terms = 0, []
-    while pos < len(s):
-        m = TERM.match(s, pos)
-        if not m or m.end() == pos:
-            raise ValueError(f"bad notation near '{s[pos:]}'")
-        sign = -1 if m.group(1) == "-" else 1
-        if m.group(6) is not None:
-            terms.append({"kind": "mod", "sign": sign, "value": int(m.group(6))})
-        else:
-            n = int(m.group(2) or 1)
-            sides = int(m.group(3))
-            if not (1 <= n <= MAX_DICE) or not (2 <= sides <= MAX_SIDES):
-                raise ValueError("dice count or sides out of range")
-            keep = None
-            if m.group(4):
-                keep = (m.group(4).lower(), int(m.group(5)))
-                if not (1 <= keep[1] <= n):
-                    raise ValueError("keep count out of range")
-            terms.append({"kind": "dice", "sign": sign, "n": n, "sides": sides, "keep": keep})
-        pos = m.end()
-    return terms
-
-
-def double_dice(notation):
-    """Crit: double the number of dice in every dice term, modifiers unchanged."""
+def check_state(state, npcs=None):
+    """Invariants. Returns a list of problems (empty = OK)."""
     out = []
-    for t in parse(notation):
-        sign = "-" if t["sign"] < 0 else "+"
-        if t["kind"] == "mod":
-            out.append(f"{sign}{t['value']}")
+    for c in state.get("party", []):
+        n = c.get("name", c.get("id"))
+        hp = c.get("hp", {})
+        if not (0 <= hp.get("cur", -1) <= hp.get("max", -1)):
+            out.append(f"{n}: HP {hp.get('cur')}/{hp.get('max')} out of range")
+        if hp.get("temp", 0) < 0:
+            out.append(f"{n}: negative temp HP")
+        if is_dead(c) and hp.get("cur", 0) > 0:
+            out.append(f"{n}: dead but HP {hp.get('cur')}/{hp.get('max')} (the dead stay at 0 HP)")
+        lab = __import__("re").match(r"^\s*[A-Za-z]+\s+(\d+)", str(c.get("class", "")))
+        if lab and c.get("level") is not None and int(lab.group(1)) != int(c["level"]):
+            out.append(f"{n}: level {c['level']} but class label '{c.get('class')}' (run levelup, never edit by hand)")
+        hd = c.get("hit_dice")
+        if hd and not (0 <= hd.get("cur", -1) <= hd.get("max", -1)):
+            out.append(f"{n}: Hit Dice {hd.get('cur')}/{hd.get('max')} out of range")
+        if c.get("pronouns") not in PRONOUN_GENDER:
+            out.append(f"{n}: pronouns missing or unknown ({c.get('pronouns')})")
+        for lvl, s in (c.get("spell_slots") or {}).items():
+            if not (0 <= s.get("used", -1) <= s.get("max", -1)):
+                out.append(f"{n}: level {lvl} slots used {s.get('used')}/{s.get('max')}")
+        for f in c.get("limited_use", []):
+            if not (0 <= f.get("uses", -1) <= f.get("max", -1)):
+                out.append(f"{n}: {f.get('name')} uses {f.get('uses')}/{f.get('max')}")
+        for it in c.get("single_use_items", []):
+            ch = it.get("charges", -1)
+            if ch < 0 or ch > it.get("max", 0):
+                out.append(f"{n}: {it.get('name')} charges {ch}/{it.get('max')}")
+            if (ch == 0) != bool(it.get("expended", False)):
+                out.append(f"{n}: {it.get('name')} has {ch} charges but expended={it.get('expended', False)}")
+        allowed = c.get("spell_list")
+        if allowed is not None:
+            bad = [s for s in c.get("prepared_spells", []) if s not in allowed]
+            if bad:
+                out.append(f"{n}: prepared spells not on this sheet's list: {', '.join(bad)}")
+        if c.get("gold", 0) < 0 or c.get("sp", 0) < 0 or c.get("cp", 0) < 0:
+            out.append(f"{n}: negative gold")
+        if c.get("sp", 0) > 9 or c.get("cp", 0) > 9:
+            out.append(f"{n}: sp/cp must be normalised (0-9)")
+        for eq in c.get("equipment", []):
+            if eq.get("qty", 0) < 0:
+                out.append(f"{n}: negative quantity of {eq.get('name')}")
+            if eq.get("qty", 0) == 0:
+                out.append(f"{n}: {eq.get('name')} is at qty 0 (drop the row with item-remove)")
+    ps = state.get("party_shared", {})
+    if ps.get("gold", 0) < 0 or ps.get("sp", 0) < 0 or ps.get("cp", 0) < 0:
+        out.append("shared gold negative")
+    if ps.get("sp", 0) > 9 or ps.get("cp", 0) > 9:
+        out.append("shared sp/cp must be normalised (0-9)")
+    for k, v in (ps.get("supplies") or {}).items():
+        if v < 0:
+            out.append(f"shared supply {k} negative")
+    loc = state.get("location", {})
+    if loc.get("day", 0) < 1:
+        out.append("day must be >= 1")
+    tp = loc.get("travel_position")
+    if tp and not (0 <= tp.get("hours_elapsed", -1) <= tp.get("hours_total", -1)):
+        out.append("travel position hours out of range")
+    for npc in npcs or []:
+        g = PRONOUN_GENDER.get(npc.get("pronouns"))
+        if g is None:
+            out.append(f"NPC {npc.get('id')} {npc.get('name')}: no pronouns on file")
+        elif npc.get("gender") and npc["gender"] != g and npc["gender"] != "nonbinary":
+            out.append(f"NPC {npc.get('id')} {npc.get('name')}: gender {npc['gender']} vs pronouns {npc['pronouns']}")
+    return out
+
+
+
+SEALED_ID_RE = re.compile(r"\b(?:FIGHT|SCENE|CLUE|SECRET|NPC_SECRET|TWIST|REVEAL|STAGE)_[0-9]{2}(?:_[A-Z0-9]+)*\b")
+
+
+def end_buff(c, b_):
+    """0.2.9: a buff ends: its max-HP bonus comes off (current HP never above the new max)."""
+    c["buffs"] = [x for x in c.get("buffs", []) if x is not b_]
+    if b_.get("max_hp"):
+        c["hp"]["max"] -= b_["max_hp"]
+        c["hp"]["cur"] = min(c["hp"]["cur"], c["hp"]["max"])
+
+
+def expire_buffs(state):
+    """Buffs whose time ran out end when the clock passes them."""
+    for c in state.get("party", []):
+        for b_ in list(c.get("buffs", [])):
+            if b_.get("until_clock") is not None and state["location"]["clock_hours"] >= b_["until_clock"] - 1e-6:
+                end_buff(c, b_)
+
+
+def is_dead(c):
+    return any(str(x).strip().lower() == "dead" for x in c.get("conditions", []))
+
+def status_block(state, npcs=None):
+    companions = [n["name"] for n in (npcs or []) if n.get("alive", True) and str(n.get("location", "")).strip().lower().startswith(("with party", "with the party"))]
+    loc = state["location"]
+    head = f"Day {loc['day']} · {time_label(loc['hour'])} · {loc['place']}"
+    tp = loc.get("travel_position")
+    if tp:
+        left = tp["hours_total"] - tp["hours_elapsed"]
+        dest = tp["route"].split("->")[-1].strip()
+        if tp["hours_elapsed"] > 0:  # 0.2.7 (playtest easy B11): on the road, not still in the town they left
+            src = tp["route"].split("->")[0].strip()
+            head = f"Day {loc['day']} · {time_label(loc['hour'])} · on the road {src} -> {dest} ({left:g} h to go {_mode_word(tp['mode'])})"
         else:
-            k = f"{t['keep'][0]}{t['keep'][1]}" if t["keep"] else ""
-            out.append(f"{sign}{t['n'] * 2}d{t['sides']}{k}")
-    s = "".join(out)
-    return s[1:] if s.startswith("+") else s
+            head += f" (heading: {dest}, {left:g} h {_mode_word(tp['mode'])})"
+    def _hp(c):  # 0.2.8 M1 (drained max HP) and m21 (Hit Dice)
+        s_ = f"{c['name']} {c['hp']['cur']}/{c['hp']['max']}"
+        if c["hp"].get("drained"):
+            s_ += f" (drained {c['hp']['drained']})"
+        if c["hp"].get("temp") and not is_dead(c):  # 0.2.9 (hard N8): temp HP shows
+            s_ += f" (+{c['hp']['temp']} temp)"
+        if is_dead(c):
+            return s_ + " (dead)"
+        if c["hp"]["cur"] == 0:
+            s_ += " (stable)" if "stable" in [str(x).lower() for x in c.get("conditions", [])] else " (dying)"
+        hd_ = c.get("hit_dice")
+        if hd_:
+            s_ += f" HD {hd_['cur']}/{hd_['max']}"
+        return s_
+    hp = " · ".join(_hp(c) for c in state["party"])
+    gold = coin_label(state["party_shared"])
+    names = ", ".join(c["name"] + (" (dead)" if is_dead(c) else "") for c in state["party"])
+    extras = [f"{m['name']} the {m['type']}" for m in state["party_shared"].get("mounts", [])]
+    party = f"Party: {names}" + (f" (+ {', '.join(extras)})" if extras else "")
+    if companions:  # 0.2.7 (playtest brutal B9): NPCs travelling with the party stay on screen
+        party += " · With: " + ", ".join(companions)
+    return f"{head}\n{hp} · {gold}\n{party}"
 
 
-def evaluate(terms, forced=None):
-    """Roll the terms. forced: list of die faces (player-pasted), consumed in order."""
-    total, detail, natural = 0, [], None
-    forced = list(forced) if forced is not None else None
-    for t in terms:
-        if t["kind"] == "mod":
-            total += t["sign"] * t["value"]
-            detail.append({"mod": t["sign"] * t["value"]})
-            continue
-        faces = []
-        for _ in range(t["n"]):
-            if forced is not None:
-                if not forced:
-                    raise ValueError("not enough pasted results for the notation")
-                v = int(forced.pop(0))
-                if not (1 <= v <= t["sides"]):
-                    raise ValueError(f"pasted result {v} impossible on d{t['sides']}")
-            else:
-                v = _RNG.randint(1, t["sides"])
-            faces.append(v)
-        kept = list(faces)
-        if t["keep"]:
-            mode, k = t["keep"]
-            kept = sorted(faces, reverse=(mode == "kh"))[:k]
-        sub = sum(kept)
-        total += t["sign"] * sub
-        detail.append({"die": f"d{t['sides']}", "rolled": faces, "kept": kept})
-        if t["sides"] == 20 and len(kept) == 1 and natural is None:
-            natural = kept[0]
-    if forced:
-        raise ValueError("more pasted results than dice")
-    return total, detail, natural
+def _mode_word(mode):
+    return {"foot": "on foot", "horse": "by horse", "cart": "by cart"}.get(mode, mode)
 
 
-def _entry_hash(entry):
-    body = {k: v for k, v in entry.items() if k != "hash"}
-    return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+def advance_clock(state, hours):
+    if hours < 0:
+        raise SystemExit("ERROR: the clock never moves backward")
+    loc = state["location"]
+    loc["clock_hours"] += hours
+    total = loc["hour"] + hours
+    loc["day"] += int(total // 24)
+    loc["hour"] = total % 24
+    loc["time"] = time_label(loc["hour"])
+    expire_buffs(state)  # 0.2.9: Aid / Mage Armor end on time
 
 
-def _log_path(root, log):
-    return Path(log) if log else paths(root)["rolllog"]
 
-
-def sheet_for(root, who):
-    """The party sheet whose id or name matches `who` (case-insensitive), or None. Reads shared/state.json only."""
-    if not who or root is None:
-        return None
-    try:
-        st = read_json(paths(root)["state"])
-    except Exception:
-        return None
-    for c in (st or {}).get("party", []):
-        if who.strip().lower() in (str(c.get("id", "")).lower(), str(c.get("name", "")).lower()):
-            return c
-    return None
-
-
-def sheet_crit_range(sheet):
-    """20, or 19 when the sheet lists Improved Critical (Champion, weapon attacks)."""
-    names = {f.get("name", "") for f in (sheet or {}).get("features", [])}
-    return 19 if "Improved Critical" in names else 20
-
-
-def is_crit(entry):
-    """A d20 roll is a critical hit when its natural die meets the crit range recorded on it (20 when none is recorded)."""
-    if entry.get("auto_crit"):  # automatic crit on a hit (melee attack within 5 ft of a paralysed or unconscious target)
-        return True
-    nat = entry.get("natural")
-    return nat is not None and nat >= entry.get("crit_range", 20)
-
-
-def record(root, notation, label, who=None, for_id=None, forced=None, log=None, source="bot", crit_range=None, attack=False,
-           auto_crit=False):
-    if not label or not label.strip():
-        raise ValueError("every roll needs a --label saying what it is for")
-    logp = _log_path(root, log)
-    entries = read_jsonl(logp)
-    crit = False
-    if for_id:
-        ref = next((e for e in entries if e["id"] == for_id), None)
-        if ref is None:
-            raise ValueError(f"--for {for_id} is not in the roll log")
-        if is_crit(ref):
-            crit = True
-            notation = double_dice(notation)
-        used = [e for e in entries if e.get("for") == for_id]
-        # An attack can carry several damage pieces (weapon, Sneak Attack, a smite...). Each piece is its OWN roll with its own
-        # label, so every damage number still comes from a roll. A piece may not be re-rolled: same label on the same attack is refused.
-        same = [e for e in used if e["label"].strip().lower() == (label or "").strip().lower()]
-        if same:
-            raise ValueError(f"{for_id} already has a damage roll labelled '{same[0]['label']}' ({same[0]['id']}); "
-                             "a re-roll is not allowed. A different damage piece (Sneak Attack, smite...) needs its own label")
-        if len(used) >= MAX_RIDERS:
-            raise ValueError(f"{for_id} already has {len(used)} damage pieces ({', '.join(e['id'] for e in used)}); "
-                             f"at most {MAX_RIDERS} per attack. Each damage number needs its own attack")
-    terms = parse(notation)
-    total, detail, natural = evaluate(terms, forced)
-    rng = None
-    if crit_range is not None:
-        if not (MIN_CRIT_RANGE <= crit_range <= 20):
-            raise ValueError(f"--crit-range must be {MIN_CRIT_RANGE}-20 (19 = Improved Critical)")
-        rng = crit_range
-    elif natural is not None and (attack or re.search(r"\battack\b", label, re.I)):
-        sheet = sheet_for(root, who)
-        if sheet:
-            rng = sheet_crit_range(sheet)
-    if rng is not None and rng >= 20:
-        rng = None
-    seq = len(entries) + 1
-    entry = {
-        "id": f"R-{seq:04d}", "seq": seq, "at": now_iso(root), "notation": notation, "label": label.strip(),
-        "who": who, "for": for_id, "crit": crit, "detail": detail, "natural": natural, "total": total,
-        "source": source, "prev": entries[-1]["hash"] if entries else "GENESIS",
-    }
-    if rng:
-        entry["crit_range"] = rng  # only written when below 20, so older logs and hashes are unaffected
-    if auto_crit:
-        if for_id:
-            raise ValueError("--auto-crit goes on the ATTACK roll, not on a damage piece (damage pieces follow their attack with --for)")
-        if natural is None:
-            raise ValueError("--auto-crit needs a d20 attack roll")
-        entry["auto_crit"] = True  # logged, and hashed like every other field
-    entry["hash"] = _entry_hash(entry)
-    append_jsonl(logp, entry)  # log first, print after
-    return entry
-
-
-def fmt(e):
-    parts = []
-    for d in e["detail"]:
-        if "mod" in d:
-            parts.append(f"{'+' if d['mod'] >= 0 else '-'}{abs(d['mod'])}")
-        else:
-            shown = d["rolled"] if d["rolled"] == d["kept"] else f"{d['rolled']} keep {d['kept']}"
-            parts.append(f"{shown}")
-    flags = []
-    if e.get("natural") == 20:
-        flags.append("NAT 20")
-    elif is_crit(e) and not e.get("auto_crit"):
-        flags.append(f"NAT {e['natural']}: CRIT (range {e['crit_range']}-20)")
-    if e.get("natural") == 1:
-        flags.append("NAT 1")
-    if e.get("crit"):
-        flags.append("CRIT DAMAGE (dice doubled)")
-    if e.get("auto_crit"):
-        flags.append("AUTO-CRIT (hit on a paralysed or unconscious target within 5 ft)")
-    if e.get("source") == "player":
-        flags.append("player roll, final")
-    f = f" [{', '.join(flags)}]" if flags else ""
-    return f"{e['id']} {e['label']}: {e['notation']} -> {' '.join(str(p) for p in parts)} = {e['total']}{f}"
-
-
-def damage_total(root, attack_id, log=None):
-    """All damage pieces rolled for one attack: (attack entry, [pieces], sum). Raises ValueError if the attack is unknown."""
-    entries = read_jsonl(_log_path(root, log))
-    atk = next((e for e in entries if e["id"] == attack_id), None)
-    if atk is None:
-        raise ValueError(f"{attack_id} is not in the roll log")
-    pieces = [e for e in entries if e.get("for") == attack_id]
-    return atk, pieces, sum(e["total"] for e in pieces)
-
-
-def verify(root, log=None):
-    """Check sequence, hash chain, entry hashes, and that each total matches its own dice."""
-    entries = read_jsonl(_log_path(root, log))
-    prev = "GENESIS"
-    for i, e in enumerate(entries, 1):
-        if e.get("seq") != i or e.get("id") != f"R-{i:04d}":
-            return False, f"sequence broken at line {i}"
-        if e.get("prev") != prev:
-            return False, f"chain broken at {e.get('id')}"
-        if _entry_hash(e) != e.get("hash"):
-            return False, f"entry edited: {e.get('id')}"
-        terms = parse(e["notation"])
-        if len(terms) != len(e["detail"]):
-            return False, f"detail does not match notation in {e['id']}"
-        tot = 0
-        for t, d in zip(terms, e["detail"]):
-            tot += t["sign"] * (t["value"] if t["kind"] == "mod" else sum(d["kept"]))
-        if tot != e["total"]:
-            return False, f"total does not match dice in {e['id']}"
-        prev = e["hash"]
-    return True, f"OK {len(entries)} rolls, chain intact"
+# ---------- 0.2.7 level-up (playtest M1/B1/B3) ----------
+from levelup import ASI_RX, ensure_hit_dice, level_up, parse_slots  # noqa: E402,F401  (0.2.7)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root")
-    ap.add_argument("--log", help="alternate roll log (QA sandbox)")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    r = sub.add_parser("roll"); r.add_argument("notation"); r.add_argument("--label", required=True)
-    r.add_argument("--who"); r.add_argument("--for", dest="for_id")
-    r.add_argument("--crit-range", type=int, dest="crit_range", help="natural roll that starts a critical hit (19 = Improved Critical); default from the sheet")
-    r.add_argument("--attack", action="store_true", help="this is a weapon attack roll (a label with the word 'attack' counts too)")
-    r.add_argument("--auto-crit", action="store_true", dest="auto_crit",
-                   help="automatic critical hit if it hits (melee attack within 5 ft of a paralysed or unconscious target); logged")
-    cr = sub.add_parser("crit-range"); cr.add_argument("who")
-    p = sub.add_parser("paste"); p.add_argument("notation"); p.add_argument("--results", required=True, help="comma-separated die faces")
-    p.add_argument("--label", required=True); p.add_argument("--who")
-    s = sub.add_parser("show"); s.add_argument("-n", type=int, default=10)
-    sub.add_parser("verify")
-    sub.add_parser("count")
-    tt = sub.add_parser("total"); tt.add_argument("attack_id", help="the attack roll id, e.g. R-0031")
+    i = sub.add_parser("init"); i.add_argument("--party", required=True); i.add_argument("--campaign-id", required=True)
+    i.add_argument("--region", default=""); i.add_argument("--place", default=""); i.add_argument("--day", type=int, default=1)
+    i.add_argument("--hour", type=float, default=8)
+    sub.add_parser("status")
+    se = sub.add_parser("session"); se.add_argument("--brief", action="store_true")
+    sub.add_parser("check-state")
+    sn = sub.add_parser("snapshot"); sn.add_argument("label")
+    g = sub.add_parser("get"); g.add_argument("what", help="char id, 'shared', 'location', 'npcs', or 'lore' (a campaign set in an earlier campaign's world)")
+    g.add_argument("section", nargs="?", help="lore only: setting, places, npcs, factions, history, items, old_hooks, legend, canon_facts, names, gap, ride_time_chart")
+    h = sub.add_parser("hp"); h.add_argument("char"); h.add_argument("delta", type=int); h.add_argument("--temp", action="store_true")
+    h.add_argument("--crit", action="store_true", help="0.2.9: damage to a PC already at 0 HP came from a critical hit (2 death-save failures)")
+    ds_ = sub.add_parser("death-save"); ds_.add_argument("char"); ds_.add_argument("--roll", required=True, help="0.2.9: the d20 death saving throw roll id")
+    wc_ = sub.add_parser("wipe-choice"); wc_.add_argument("--choice", required=True, choices=["new-party", "captive", "end"])
+    wc_.add_argument("--by", required=True, help="the player's words")
+    bfa = sub.add_parser("buff-add"); bfa.add_argument("char"); bfa.add_argument("name")
+    bfa.add_argument("--max-hp", type=int, default=0, help="Aid: +5 max HP (and current HP)"); bfa.add_argument("--ac", type=int, help="the character's new AC while it lasts, not a bonus (Mage Armor: 13+DEX, e.g. 16; Shield of Faith: current AC + 2)")
+    bfa.add_argument("--hours", type=float, help="how long it lasts (Aid 8, Mage Armor 8, Shield of Faith 1/6 = 10 min)")
+    bfe = sub.add_parser("buff-end"); bfe.add_argument("char"); bfe.add_argument("name")
+    u = sub.add_parser("use-item"); u.add_argument("char"); u.add_argument("item")
+    ia = sub.add_parser("item-add"); ia.add_argument("char"); ia.add_argument("item"); ia.add_argument("--charges", type=int)
+    ia.add_argument("--qty", type=int, default=1); ia.add_argument("--consumed-when", default="used")
+    ir = sub.add_parser("item-remove"); ir.add_argument("char"); ir.add_argument("item"); ir.add_argument("--qty", type=int, default=1, help="how many (0 = all of them)")
+    ir.add_argument("--all", action="store_true", help="drop every one (same as --qty 0)")
+    sl = sub.add_parser("slot"); sl.add_argument("char"); sl.add_argument("level"); sl.add_argument("--restore", action="store_true")
+    fe = sub.add_parser("feature"); fe.add_argument("char"); fe.add_argument("name"); fe.add_argument("--restore", action="store_true")
+    co = sub.add_parser("condition"); co.add_argument("char"); co.add_argument("action", choices=["add", "remove"]); co.add_argument("cond")
+    co.add_argument("--dm-error", default="", help="removing 'dead': the DM error being undone (logged)")
+    co.add_argument("--hp", type=int, help="removing 'dead' after a DM error: the HP the character really had")
+    co.add_argument("--revived", default="", help="removing 'dead' by magic: the spell and its roll/slot, e.g. 'Revivify, slot 3'")
+    hdp = sub.add_parser("hd"); hdp.add_argument("char"); hdp.add_argument("--roll", required=True, help="roll id of the Hit Dice roll, e.g. R-0042 (notation NdX+CONxN)")
+    pr = sub.add_parser("pc-retire"); pr.add_argument("char"); pr.add_argument("--reason", required=True)
+    pa_ = sub.add_parser("pc-add"); pa_.add_argument("--sheet", required=True, help="JSON file with one party_build sheet (or {'party':[sheet]})")
+    pa_.add_argument("--reason", required=True)
+    hmr = sub.add_parser("hp-max-reduce"); hmr.add_argument("char"); hmr.add_argument("amount", type=int)
+    hmr.add_argument("--source", required=True, help="what drained it and the damage roll, e.g. 'Wight life drain, R-0042'")
+    stb = sub.add_parser("stabilize"); stb.add_argument("char"); stb.add_argument("--roll", default="", help="the death save / Medicine roll id")
+    stb.add_argument("--by", default="", help="how: 'three death saves', 'Spare the Dying', 'Medicine DC 10'")
+    bs = sub.add_parser("boss-stage"); bs.add_argument("fight", help="sealed heading, e.g. FIGHT_03_A"); bs.add_argument("stage", type=int)
+    bs.add_argument("--card", default="", help="card number, e.g. 03 (for the ceiling check)"); bs.add_argument("--boss-hp", type=int)
+    bs.add_argument("--rounds", type=int, help="rounds the stage that just ended lasted (logged only; 0.2.9: the power-up no longer uses it)")
+    bs.add_argument("--boss-cant-reach", action="store_true", help="0.2.9: the boss can reach nobody right now (no extra-action boost)")
+    bs.add_argument("--forced", type=int, help="testing only: force the table roll")
+    bl = sub.add_parser("boss-loot"); bl.add_argument("fight")
+    be = sub.add_parser("boss-end"); be.add_argument("fight"); be.add_argument("--outcome", choices=["won", "fled", "lost"], required=True)
+    cb_ = sub.add_parser("clock-back"); cb_.add_argument("hours", type=float); cb_.add_argument("--dm-error", required=True)
+    go = sub.add_parser("gold"); go.add_argument("who", help="'shared' or a character id")
+    go.add_argument("amount", help="3, 3gp, 5sp, 2gp5sp (a plain number is gp; negative numbers also work)")
+    go.add_argument("--spend", action="store_true", help="subtract the amount (use this with gp/sp/cp amounts)")
+    mad = sub.add_parser("mount-add"); mad.add_argument("name"); mad.add_argument("type"); mad.add_argument("--carrying", default="")
+    mrm = sub.add_parser("mount-remove"); mrm.add_argument("name"); mrm.add_argument("--reason", required=True)
+    lgd = sub.add_parser("loose-gear-drop"); lgd.add_argument("item"); lgd.add_argument("--reason", required=True)
+    sp = sub.add_parser("supply"); sp.add_argument("name"); sp.add_argument("delta", type=int)
+    re_ = sub.add_parser("rest"); re_.add_argument("kind", choices=["short", "long"])
+    re_.add_argument("--until", type=float, help="long rest: the hour they wake (rest lasts at least 8 h)")
+    lv = sub.add_parser("levelup"); lv.add_argument("char")
+    lv.add_argument("--to-level", type=int, help="the new level (one level at a time); default: current + 1")
+    lv.add_argument("--class-label", help="older form; the level is read from it (e.g. 'Fighter 4')")
+    lv.add_argument("--hp-max-add", type=int, help="explicit HP gain (overrides --hp)")
+    lv.add_argument("--hp", choices=["average", "rolled"], default="average", help="5e: take the average or roll the Hit Die")
+    lv.add_argument("--hp-roll", help="with --hp rolled: the dice.py roll id of the 1dX Hit Die")
+    lv.add_argument("--asi", default="", help="level 4: STR+2 or DEX+1,CON+1 (the player's choice)")
+    lv.add_argument("--feat", default="", help="level 4: a feat instead of --asi (the player's choice)")
+    lv.add_argument("--cantrip", action="append", default=[], help="a new cantrip when the level grants one (repeatable)")
+    lv.add_argument("--prepare", default="", help="comma list: the full prepared list (clerics: besides domain spells)")
+    lv.add_argument("--slots", default="", help='override slot maxima: "1:4,2:2" (or JSON {"1":4,"2":2})')
+    lv.add_argument("--add-spells", default="", help="wizard: spells copied into the book this level (comma list)")
+    cl = sub.add_parser("clock"); cl.add_argument("hours", type=float)
+    ts = sub.add_parser("travel-start"); ts.add_argument("dest"); ts.add_argument("--hours", type=float, required=True)
+    ts.add_argument("--mode", choices=["foot", "horse", "cart"], required=True)
+    ts.add_argument("--partial", action="store_true", help="a leg that stops part-way (hours may differ from the chart)")
+    ts.add_argument("--new-route", action="store_true", help="0.2.9: a route not on the ride-time chart (add it to the chart with traveltime.py add as well)")
+    tpp = sub.add_parser("travel-progress"); tpp.add_argument("hours", type=float)
+    tpp.add_argument("--stop", action="store_true", help="0.2.9: the party stops here, on the road (the leg ends short of the destination)")
+    mv = sub.add_parser("move"); mv.add_argument("place"); mv.add_argument("--region")
+    na = sub.add_parser("npc-add"); na.add_argument("id"); na.add_argument("name"); na.add_argument("--pronouns", required=True)
+    na.add_argument("--role", required=True); na.add_argument("--stat-ref", default="commoner"); na.add_argument("--location", default="")
+    na.add_argument("--family", default="", help="shared family surname (a relative of a registered NPC may share it)")
+    nm = sub.add_parser("npc-meet"); nm.add_argument("id")
+    nu = sub.add_parser("npc-update"); nu.add_argument("id"); nu.add_argument("--stance"); nu.add_argument("--location")
+    nu.add_argument("--alive", choices=["true", "false"])
+    ta = sub.add_parser("thread-add"); ta.add_argument("id"); ta.add_argument("text")
+    ta.add_argument("--type", choices=["main", "side"], default="side", help="copy it from the card's seed: 'Thread T-01 (main)' -> --type main")
+    ta.add_argument("--due-day", type=int)
+    tc = sub.add_parser("thread-close"); tc.add_argument("id")
+    no = sub.add_parser("note"); no.add_argument("kind", choices=sorted(NOTE_KINDS)); no.add_argument("text")
+    no.add_argument("--remedy", default=""); no.add_argument("--ref", default="")
+    sub.add_parser("notes-reset")
     a = ap.parse_args(argv)
     root = campaign_root(a.root)
-    try:
-        if a.cmd == "roll":
-            print(fmt(record(root, a.notation, a.label, a.who, a.for_id, log=a.log, crit_range=a.crit_range, attack=a.attack, auto_crit=a.auto_crit)))
-        elif a.cmd == "crit-range":
-            sheet = sheet_for(root, a.who)
-            if sheet is None:
-                raise ValueError(f"no party member '{a.who}' in the state")
-            r_ = sheet_crit_range(sheet)
-            print(f"{sheet['name']}: crit on {r_}-20" if r_ < 20 else f"{sheet['name']}: crit on 20")
-        elif a.cmd == "paste":
-            faces = [int(x) for x in a.results.split(",") if x.strip()]
-            print(fmt(record(root, a.notation, a.label, a.who, forced=faces, log=a.log, source="player")))
-        elif a.cmd == "show":
-            for e in read_jsonl(_log_path(root, a.log))[-a.n:]:
-                print(fmt(e))
-        elif a.cmd == "total":
-            atk, pieces, tot = damage_total(root, a.attack_id, a.log)
-            if not pieces:
-                print(f"{atk['id']} has no damage rolls yet")
-                return 0
-            for e in pieces:
-                print(fmt(e))
-            print(f"TOTAL damage for {atk['id']}: {tot} ({len(pieces)} piece{'s' if len(pieces) != 1 else ''}"
-                  + (", critical hit: every piece's dice were doubled" if is_crit(atk) else "") + ")")
-        elif a.cmd == "count":
-            print(len(read_jsonl(_log_path(root, a.log))))
-        elif a.cmd == "verify":
-            ok, msg = verify(root, a.log)
-            print(msg)
-            return 0 if ok else 1
-    except ValueError as ex:
-        print(f"ERROR: {ex}", file=sys.stderr)
-        return 2
-    return 0
+    st = Store(root)
+    P = st.p
 
+    if a.cmd == "init":
+        ensure_layout(root)
+        if P["state"].exists():
+            raise SystemExit("ERROR: state.json exists; refusing to overwrite (archive it first)")
+        party = read_json(a.party)
+        state = {
+            "schema_version": 1, "campaign_id": a.campaign_id,
+            "party": party["party"], "party_shared": party.get("party_shared", {"gold": 0}),
+            "location": {"region": a.region, "place": a.place, "day": a.day, "hour": a.hour,
+                         "time": time_label(a.hour), "clock_hours": 0, "travel_position": None},
+            "open_threads": [], "npcs_met": [],
+            "party_slots": len(party["party"]),  # 0.2.12 (N-R4-1): the party size the cards are built for; a replacement fills a slot
+        }
+        problems = check_state(state)
+        if problems:
+            raise SystemExit("ERROR: party invalid:\n  " + "\n  ".join(problems))
+        atomic_write_json(P["state"], state)
+        atomic_write_json(P["notes"], empty_notes())
+        if not P["rulings"].exists():  # 0.2.7 (playtest m17): startup step 2 reads it, so it exists from the start
+            P["rulings"].parent.mkdir(parents=True, exist_ok=True)
+            P["rulings"].write_text("# Rulings (campaign-wide; ids RL-001 and up)\n", encoding="utf-8")
+        append_jsonl(P["state_log"], {"at": now_iso(root), "op": "init", "args": vars(a) | {"root": str(root)},
+                                      "before": None, "after": sha256_file(P["state"])})
+        print(status_block(state))
+        return 0
 
-if __name__ == "__main__":
-    sys.exit(main())
+    if a.cmd == "status":
+        print(status_block(st.load(), st.npcs())); return 0
+    if a.cmd == "session":
+        s = st.load()
+        print(status_block(s, st.npcs()))
+        for k_, v_ in (s.get("boss_fights") or {}).items():  # 0.2.8 m40: a boss fight in progress (DM-side only)
+            if not v_.get("outcome"):
+                print(f"Boss fight {k_}: stage {v_['stage']}" + (f", boss HP {v_['boss_hp']}" if v_.get("boss_hp") is not None else "")
+                      + f", power-ups {len(v_.get('powerups', []))}")
+        tp_ = s["location"].get("travel_position")
+        if tp_:  # 0.2.8 m28/m31: the clock and the location move only with travel-progress
+            print(f"On the road: run travel-progress HOURS as time passes (the clock and the place do not move by themselves)")
+        for t in s["open_threads"]:
+            due = f" (due Day {t['due_day']})" if t.get("due_day") else ""
+            print(f"- [{t['type']}] {t['id']}: {t['text']}{due}")
+        try:  # 0.2.12 (N-R4-5): shown during the card too
+            from plan_cards import undersized_warning
+            uw_ = undersized_warning(root)
+            if uw_:
+                print(uw_)
+        except Exception:  # noqa: BLE001
+            pass
+        if not a.brief:
+            print(json.dumps(st.notes(), indent=2))
+        return 0
+    if a.cmd == "check-state":
+        problems = check_state(st.load(), st.npcs())
+        log = read_jsonl(P["state_log"])
+        if log and log[-1]["after"] != sha256_file(P["state"]):
+            problems.append("state.json changed outside campaign.py (hash differs from last log line)")
+        if problems:
+            print("PROBLEMS:\n  " + "\n  ".join(problems)); return 1
+        print("check-state OK"); return 0
+    if a.cmd == "snapshot":
+        s = st.load()
+        dst = P["archive"] / f"state_{a.label}.json"
+        atomic_write_json(dst, s); print(f"snapshot {dst}"); return 0
+    if a.cmd == "get":
+        s = st.load()
+        if a.what == "shared":
+            print(json.dumps(s["party_shared"], indent=2))
+        elif a.what == "location":
+            print(json.dumps(s["location"], indent=2))
+        elif a.what == "npcs":
+            print(json.dumps(st.npcs(), indent=2))
+        elif a.what == "lore":
+            lore = read_json(P["shared"] / "lore.json")
+            if lore is None:
+                raise SystemExit("ERROR: this campaign has no earlier-world lore (shared/lore.json). Only the player-visible lore is ever here.")
+            if not a.section:
+                print(json.dumps({"sections": sorted(k for k in lore if k not in ("schema", "layer")), "gap": lore.get("gap")}, indent=2, ensure_ascii=False))
+            elif a.section not in lore:
+                raise SystemExit(f"ERROR: no lore section {a.section!r}; run `get lore` for the list")
+            else:
+                print(json.dumps(lore[a.section], indent=2, ensure_ascii=False))
+        else:
+            print(json.dumps(st.char(s, a.what), indent=2))
+        return 0
+
+    if a.cmd == "boss-loot":  # 0.2.8 D11 (read-only)
+        from difficulty import loot_upgrade
+        bf = (st.load().get("boss_fights") or {}).get(a.fight)
+        if not bf:
+            raise SystemExit(f"ERROR: no boss fight {a.fight} recorded (boss-stage records it)")
+        n_ = len(bf.get("powerups", []))
+        if bf.get("outcome") in ("lost", "fled"):  # 0.2.9 (normal N11): no loot bonus after a lost fight
+            print(f"{a.fight}: ended {bf['outcome']}; no loot upgrade (only a won fight earns it). {n_} power-up(s) had fired.")
+            return 0
+        print(f"{a.fight}: {n_} power-up(s) fired ({', '.join(p_['id'] + ' at stage ' + str(p_['stage']) for p_ in bf.get('powerups', [])) or 'none'}). "
+              f"Loot: {loot_upgrade(n_)}. Add it to the card's Rewards in narration and with item-add / gold.")
+        return 0
+    if a.cmd == "notes-reset":
+        atomic_write_json(P["notes"], empty_notes()); print("card notes reset"); return 0
+    if a.cmd == "note":
+        n = st.notes(); key = NOTE_KINDS[a.kind]
+        if key == "tone_notes":
+            n[key] = (n[key] + " " + a.text).strip()
+        elif key == "sealed_in_play":
+            if a.text not in n[key]:
+                n[key].append(a.text)
+        elif key == "dm_errors_corrected":
+            n[key].append({"text": a.text, "remedy": a.remedy or "remedy not stated (say what was corrected with --remedy)"})
+        elif key in ("player_decisions",):
+            n[key].append({"text": a.text, "ref": a.ref})
+        elif key == "rulings":
+            # 0.2.7 (playtest m8): campaign-wide ids that never restart per card and never look like roll ids (R-0001)
+            prev = P["rulings"].read_text(encoding="utf-8").count("- RL-") if P["rulings"].exists() else 0
+            rid = f"RL-{prev + 1:03d}"
+            n[key].append({"id": rid, "text": a.text, "ref": a.ref})
+            with P["rulings"].open("a", encoding="utf-8") as f:
+                f.write(f"- {rid}: {a.text} ({a.ref or 'no ref'})\n")
+        else:
+            n[key].append(a.text)
+        atomic_write_json(P["notes"], n); print(f"noted {a.kind}"); return 0
+
+    # ---- mutations ----
+    s = st.load(); before = sha256_file(P["state"]); new = copy.deepcopy(s); msg = ""
+    massive = None
+    npcs_changed = None
+    if a.cmd == "hp":
+        c = st.char(new, a.char)
+        if a.temp:
+            c["hp"]["temp"] = max(0, a.delta)
+        else:
+            d = a.delta
+            if d < 0 and c["hp"].get("temp", 0):
+                absorb = min(c["hp"]["temp"], -d); c["hp"]["temp"] -= absorb; d += absorb
+            was = c["hp"]["cur"]
+            c["hp"]["cur"] = max(0, min(c["hp"]["max"], c["hp"]["cur"] + d))
+            if d > 0 and c["hp"]["cur"] > was:  # 0.2.9: healing during a boss fight feeds the power-up check
+                for bf_ in (new.get("boss_fights") or {}).values():
+                    if not bf_.get("outcome"):
+                        bf_["healing"] = bf_.get("healing", 0) + (c["hp"]["cur"] - was)
+            if c["hp"]["cur"] > 0:
+                c.pop("death_saves", None)  # 0.2.9 (normal N12): back up, the death saves reset
+            ds_fail = 0
+            if d < 0 and was == 0 and not is_dead(c) and -d < c["hp"]["max"]:  # 5e: damage at 0 HP = one failure, a crit two
+                ds_fail = 2 if a.crit else 1
+            if "stable" in c.get("conditions", []) and (c["hp"]["cur"] > 0 or d < 0):  # 0.2.8 m22: healed, or hit again at 0
+                c["conditions"] = [x for x in c["conditions"] if x != "stable"]
+            if d < 0 and c["hp"]["cur"] == 0 and not is_dead(c):
+                # 5e 2014 massive damage: damage left over after reaching 0 HP >= hit point maximum = instant death
+                leftover = -d - was if was > 0 else -d
+                if leftover >= c["hp"]["max"]:
+                    c.setdefault("conditions", []).append("dead")
+                    massive = leftover
+            if ds_fail:
+                ds = c.setdefault("death_saves", {"success": 0, "fail": 0})
+                ds["fail"] = min(3, ds["fail"] + ds_fail)
+                if ds["fail"] >= 3:
+                    c.setdefault("conditions", []).append("dead")
+        msg = f"{c['name']} HP {c['hp']['cur']}/{c['hp']['max']}" + (" (0 HP: death saves)" if c["hp"]["cur"] == 0 and not is_dead(c) else "")
+        if not a.temp and c.get("death_saves") and not is_dead(c):
+            msg += f" (death saves: {c['death_saves']['success']} successes, {c['death_saves']['fail']} failures)"
+        if is_dead(c) and not massive and (c.get("death_saves") or {}).get("fail", 0) >= 3:
+            msg += " (DEAD: three death-save failures)"
+        elif is_dead(c):
+            msg += f" (DEAD{': massive damage, ' + str(massive) + ' left over >= max HP ' + str(c['hp']['max']) if massive is not None else ''})"
+    elif a.cmd == "use-item":
+        c = st.char(new, a.char)
+        rows_ = [x for x in c["single_use_items"] if x["name"].lower() == a.item.lower()]
+        it = next((x for x in rows_ if not x.get("expended") and x["charges"] > 0), rows_[0] if rows_ else None)  # 0.2.9: a fresh copy first
+        if it is None:
+            eq_ = next((x for x in c["equipment"] if x["name"].lower() == a.item.lower()), None)
+            raise SystemExit(f"ERROR: {c['name']} has no single-use item '{a.item}'"
+                             + (f" ({eq_['name']} is listed as equipment; move it: item-remove {c['id']} '{eq_['name']}', then item-add {c['id']} '{eq_['name']}')" if eq_ else ""))
+        if it.get("expended") or it["charges"] <= 0:
+            raise SystemExit(f"ERROR: {it['name']} is already expended")
+        it["charges"] -= 1
+        it["expended"] = it["charges"] == 0
+        # 0.2.12 (B2 / N-R4-8): say what is really left across every copy, not just this row ("x2" used once = 1 left)
+        uses_left_ = sum(max(0, x["charges"]) for x in rows_ if not x.get("expended"))
+        copies_left_ = sum(1 for x in rows_ if not x.get("expended") and x["charges"] > 0)
+        if it["max"] == 1:
+            msg = f"{c['name']} used {it['name']}: {copies_left_} left" + (" (none left)" if not copies_left_ else "")
+        else:
+            msg = (f"{c['name']} used {it['name']}: {it['charges']}/{it['max']} charges left on this one"
+                   + (" (expended)" if it["expended"] else "")
+                   + (f"; {uses_left_} uses left in all ({copies_left_} {'copy' if copies_left_ == 1 else 'copies'})" if len(rows_) > 1 else ""))
+    elif a.cmd == "item-add":
+        c = st.char(new, a.char)
+        # gear that came off a dead or sold mount is "loose": handing it to a character takes it off the loose list
+        loose = new["party_shared"].get("loose_gear") or []
+        taken = 0
+        if a.qty > 0:
+            for _ in range(a.qty):
+                hit = next((i for i, g in enumerate(loose) if g.strip().lower() == a.item.strip().lower()), None)
+                if hit is None:
+                    break
+                loose.pop(hit); taken += 1
+        if "loose_gear" in new["party_shared"]:
+            new["party_shared"]["loose_gear"] = loose
+        charges_ = a.charges
+        if charges_ is None and CONSUMABLE.search(a.item) and a.qty > 0:  # 0.2.9 (normal N14): loot potions and scrolls can be used
+            charges_ = 1
+        if charges_ is not None:
+            if a.qty < 1:
+                raise SystemExit("ERROR: --qty must be at least 1 for a single-use item (item-remove takes them away)")
+            for _ in range(a.qty):  # 0.2.9 (easy N7): --qty 2 gives two
+                c["single_use_items"].append({"name": a.item, "charges": charges_, "max": charges_,
+                                              "consumed_when": a.consumed_when, "expended": charges_ == 0})
+            have_ = sum(1 for x in c["single_use_items"] if x["name"].lower() == a.item.lower() and not x.get("expended") and x["charges"] > 0)
+            msg = (f"{c['name']} gained {a.item}" + (f" x{a.qty}" if a.qty > 1 else "") + (" (single-use: use-item spends it)" if a.charges is None else "")
+                   + f"; {c['name']} now has {have_} usable")  # 0.2.12 (B2): the real count
+        else:
+            eq = next((x for x in c["equipment"] if x["name"].lower() == a.item.lower()), None)
+            if a.qty == 0:
+                if eq is None:
+                    raise SystemExit(f"ERROR: {c['name']} has no '{a.item}'")
+                c["equipment"].remove(eq)
+                msg = f"{c['name']} dropped {eq['name']} (qty 0)"
+            elif eq:
+                if eq["qty"] + a.qty < 0:
+                    raise SystemExit(f"ERROR: {c['name']} has only {eq['qty']} {eq['name']}")
+                eq["qty"] += a.qty
+                if eq["qty"] == 0:
+                    c["equipment"].remove(eq)
+                    msg = f"{c['name']} dropped {eq['name']} (qty 0)"
+                else:
+                    msg = f"{c['name']} gained {a.item}"
+            else:
+                if a.qty < 0:
+                    raise SystemExit(f"ERROR: {c['name']} has no '{a.item}'")
+                c["equipment"].append({"name": a.item, "qty": a.qty})
+                msg = f"{c['name']} gained {a.item}"
+        if taken:
+            msg += f" (taken off the loose gear: {taken})"
+    elif a.cmd == "item-remove":
+        c = st.char(new, a.char)
+        if a.qty < 0:
+            raise SystemExit("ERROR: --qty must be 1 or more (or 0 / --all for every one)")
+        drop_all = a.all or a.qty == 0  # 0.2.9 (easy N7): qty 0 drops the row, as the 0.2.3 notes said
+        eq = next((x for x in c["equipment"] if x["name"].lower() == a.item.lower()), None)
+        su_ = [x for x in c["single_use_items"] if x["name"].lower() == a.item.lower()]
+        if eq is None and su_:  # 0.2.9: single-use items (potions, scrolls) can be removed too, unused copies first
+            n_rm = len(su_) if drop_all else a.qty
+            if n_rm > len(su_):
+                raise SystemExit(f"ERROR: {c['name']} has only {len(su_)} {su_[0]['name']}")
+            for x in sorted(su_, key=lambda x: bool(x.get("expended")))[:n_rm]:
+                c["single_use_items"].remove(x)
+            left_ = len(su_) - n_rm
+            msg = f"{c['name']} lost {n_rm} {su_[0]['name']}" + (" (none left)" if left_ == 0 else f" ({left_} left)")
+        elif eq is None:
+            raise SystemExit(f"ERROR: {c['name']} has no '{a.item}'")
+        else:
+            n_rm = eq["qty"] if drop_all else a.qty
+            if eq["qty"] < n_rm:
+                raise SystemExit(f"ERROR: {c['name']} has only {eq['qty']} {eq['name']}")
+            eq["qty"] -= n_rm
+            left = eq["qty"]
+            if eq["qty"] == 0:
+                c["equipment"].remove(eq)
+            msg = f"{c['name']} lost {n_rm} {eq['name']}" + (" (none left)" if left == 0 else f" ({left} left)")
+    elif a.cmd == "slot":
+        c = st.char(new, a.char)
+        sl = (c.get("spell_slots") or {}).get(str(a.level))
+        if sl is None:
+            raise SystemExit(f"ERROR: {c['name']} has no level {a.level} slots")
+        if a.restore:
+            sl["used"] = max(0, sl["used"] - 1)
+        else:
+            if sl["used"] >= sl["max"]:
+                raise SystemExit(f"ERROR: {c['name']} has no level {a.level} slots left")
+            sl["used"] += 1
+        msg = f"{c['name']} level {a.level} slots {sl['max'] - sl['used']}/{sl['max']} left"
+    elif a.cmd == "feature":
+        c = st.char(new, a.char)
+        f = next((x for x in c["limited_use"] if x["name"].lower() == a.name.lower()), None)
+        if f is None:
+            raise SystemExit(f"ERROR: {c['name']} has no feature '{a.name}'")
+        if a.restore:
+            f["uses"] = min(f["max"], f["uses"] + 1)
+        else:
+            if f["uses"] <= 0:
+                raise SystemExit(f"ERROR: {f['name']} has no uses left")
+            f["uses"] -= 1
+        msg = f"{c['name']} {f['name']} {f['uses']}/{f['max']}" + (" (restored)" if a.restore else "")
+    elif a.cmd == "condition" and a.action == "remove" and a.cond.strip().lower() == "dead":
+        c = st.char(new, a.char)
+        if not is_dead(c):
+            raise SystemExit(f"ERROR: {c['name']} is not dead")
+        if bool(a.dm_error) == bool(a.revived):
+            raise SystemExit("ERROR: removing 'dead' needs exactly one of --dm-error \"what the DM got wrong\" (with --hp N) or "
+                             "--revived \"spell, slot/roll\" (CB-DM-DEATH-AND-RETCON)")
+        c["conditions"] = [x for x in c["conditions"] if str(x).strip().lower() != "dead"]
+        if a.dm_error:
+            if a.hp is None or not (0 <= a.hp <= c["hp"]["max"]):
+                raise SystemExit(f"ERROR: --hp N (0..{c['hp']['max']}): the HP {c['name']} really had before the error")
+            c["hp"]["cur"] = a.hp
+            n_ = st.notes(); n_["dm_errors_corrected"].append({"text": f"{c['name']} was wrongly marked dead: {a.dm_error}", "remedy": f"dead removed, HP set to {a.hp}"})
+            atomic_write_json(P["notes"], n_)
+        else:
+            c["hp"]["cur"] = max(c["hp"]["cur"], 1)
+            c["conditions"] = [x for x in c["conditions"] if x != "unconscious"]
+        msg = f"{c['name']} is no longer dead (" + (f"DM error undone: {a.dm_error}" if a.dm_error else f"revived: {a.revived}") + f"), HP {c['hp']['cur']}/{c['hp']['max']}"
+    elif a.cmd == "condition":
+        c = st.char(new, a.char)
+        if a.action == "add" and a.cond not in c["conditions"]:
+            c["conditions"].append(a.cond)
+        elif a.action == "remove" and a.cond in c["conditions"]:
+            c["conditions"].remove(a.cond)
+        msg = f"{c['name']} conditions: {', '.join(c['conditions']) or 'none'}"
+    elif a.cmd == "gold":
+        tgt = new["party_shared"] if a.who == "shared" else st.char(new, a.who)
+        neg = a.amount.strip().startswith("-") or bool(a.spend)
+        delta = parse_coin(a.amount) * (-1 if neg else 1)
+        total = coin_total_cp(tgt) + delta
+        if total < 0:
+            raise SystemExit(f"ERROR: not enough gold (has {coin_label(tgt)})")
+        set_coin_total(tgt, total); msg = f"gold {a.who}: {coin_label(tgt)}"
+    elif a.cmd == "mount-add":
+        new["party_shared"].setdefault("mounts", []).append(
+            {"name": a.name, "type": a.type, "carrying": [x.strip() for x in a.carrying.split(",") if x.strip()]})
+        msg = f"{a.name} the {a.type} joined the party"
+    elif a.cmd == "mount-remove":
+        ms = new["party_shared"].get("mounts", [])
+        m = next((x for x in ms if x["name"].lower() == a.name.lower()), None)
+        if m is None:
+            raise SystemExit(f"ERROR: no mount named '{a.name}'. Mounts: {', '.join(x['name'] for x in ms) or 'none'}")
+        ms.remove(m)
+        if m.get("carrying"):
+            new["party_shared"].setdefault("loose_gear", []).extend(m["carrying"])
+        new["party_shared"].setdefault("mount_history", []).append({"name": m["name"], "type": m["type"], "gone": a.reason})
+        msg = (f"{m['name']} the {m['type']} is gone ({a.reason}); gear now loose: "
+               f"{', '.join(m.get('carrying') or []) or 'none'}. Hand it to characters with item-add")
+    elif a.cmd == "loose-gear-drop":
+        loose = new["party_shared"].get("loose_gear") or []
+        hit = next((i for i, g in enumerate(loose) if g.strip().lower() == a.item.strip().lower()), None)
+        if hit is None:
+            raise SystemExit(f"ERROR: no loose gear named '{a.item}'. Loose gear: {', '.join(loose) or 'none'}")
+        gone = loose.pop(hit)
+        new["party_shared"]["loose_gear"] = loose
+        new["party_shared"].setdefault("gear_history", []).append({"item": gone, "gone": a.reason})
+        msg = f"{gone} left the party's loose gear ({a.reason})"
+    elif a.cmd == "supply":
+        sup = new["party_shared"].setdefault("supplies", {})
+        if sup.get(a.name, 0) + a.delta < 0:
+            raise SystemExit(f"ERROR: not enough {a.name}")
+        sup[a.name] = sup.get(a.name, 0) + a.delta; msg = f"{a.name}: {sup[a.name]}"
+    elif a.cmd == "rest":
+        loc_ = new["location"]
+        hours = 1
+        rest_warn = ""
+        if a.kind == "long":
 ~~~~~~
 

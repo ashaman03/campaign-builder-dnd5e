@@ -1,8 +1,8 @@
 ---
 name: campaign-scripts-7
-description: Packed source of the Campaign Builder scripts, part 7 of 14. Use only on first run when the template import did not carry script files; the builder writes them to the box from here.
+description: Packed source of the Campaign Builder scripts, part 7 of 20. Use only on first run when the template import did not carry script files; the builder writes them to the box from here.
 ---
-# Campaign scripts, packed (Q2 fallback, part 7 of 14)
+# Campaign scripts, packed (Q2 fallback, part 7 of 20)
 
 Template-export fallback only. Use this ONLY if the template import did not bring the home's files (check:
 `ls $CB_HOME/scripts/campaign.py $CB_HOME/supplies/manifest.json`; `CB_HOME` defaults to `~/campaign-builder`). If the files
@@ -18,704 +18,551 @@ are there, do nothing. The normal install needs no skills at all.
 4. Run `python3 $CB_HOME/scripts/bootstrap.py check` (verifies scripts and supply sha256).
 5. Delete `$CB_HOME/skill_parts/` afterwards (it is a copy).
 
-<!-- FILE: scripts/new_campaign.py sha256=1266583b940959b99567547a41bf42c99c896c208efec57c3b87c0f9b5a9fdb4 -->
+<!-- FILE: scripts/idea.py sha256=f1c1e7dc57b945c901c67d5c98ccf0a645456693a1ec8768cb7b1647dd5a397e -->
 ~~~~~~python
 #!/usr/bin/env python3
-"""New campaign from a finished one (or from an idea): options, carry-over, self-check, package for a fresh builder bot, naming.
+"""Parse a player's free-text campaign idea (sent to the builder at any time) into what the builder needs.
 
-Options the player can pick (any one, a combo, or free text):
-  fresh     a whole new, unrelated campaign (normal full interview)
-  party     the same party: sheets, gear, features, pronouns exactly as in the files (keep level and gear, or restart at level 1-5)
-  universe  the same world at a different time: revealed lore, time-shifted (--years +N / -N); a new party unless combined with `party`
-The old campaign folder is READ-ONLY here: this script writes only into the NEW campaign folder (and, for a campaign this builder made,
-new files under OLD/export/ for the world bible). Source campaigns this builder did not make are read-only too (--source-folder).
+  idea.py parse --text "..." [--campaigns-dir ~/campaigns] [--root NEW]
+        prints JSON: source campaign (folder name or path found in the text, else null), options (fresh / party / universe, a combo is
+        fine), years (signed; a range such as 80-100 uses its middle and is marked), party mode hints, the player-safe premise, the
+        sealed sentences (secrets and mysteries the player wants revealed in play: author side only), and `ask`: the ONLY questions
+        still missing (confirm_secrets: story facts guessed to be secrets; confirm with the player). With --root it also writes NEW/builder/carry/idea.md (player-safe) and NEW/builder/idea_sealed.md (author only).
 
-  new_campaign.py menu                                     the player-facing text
-  new_campaign.py check --old-root OLD --options party,universe [--chat-messages N] [--old-share PCT] [--mode new-campaign|mid-campaign]
-        the scripted self-check: run it myself, or create a fresh builder bot? (also: lifecycle.py new-campaign-check)
-  new_campaign.py create --old-root OLD | --source-folder DIR  --new-id ID --options ... [--party-mode keep|restart --level N --dead exclude]
-        [--years +N --party-role legend|present|none] [--idea-text T] [--decision self|new_builder] [--left PCT]
-  new_campaign.py package-build --root R [--kind new|handoff]    startup.md + PACKAGE.json (the manifest) for a fresh builder bot
-  new_campaign.py package-check --root R                         proves the package is complete (see below); exit 0 = complete
-  new_campaign.py request-bot --root R / bot-result --root R --ok --bot-id ID | --failed --reason T     create-the-bot protocol
-  new_campaign.py handoff-builder --root R --reason T            mid-campaign: package this builder's campaign for a fresh builder
-  new_campaign.py status --root R
-Package manifest (builder/new_builder/PACKAGE.json) and package-check: every listed file exists and matches its sha256; the supplies
-snapshot is pinned and equals the installed version; startup.md has no placeholder, names the root, and never points at the old folder;
-lineage matches what is present (universe -> shared/lore.json and builder/lore_sealed.json; party -> carry/party.json); a rules profile
-exists; sealed lore is only author-side (builder/lore_sealed.json) and leakcheck passes on everything a DM or the player can read;
-carried pronouns/genders are consistent and every carried name is distinct; every pre-filled interview answer is a real question id.
-
-Hands-off: the player's only action is opening the bot the builder names. If creating the bot fails the builder retries once, then
-tells the player in one line and keeps running the campaign itself.
+It never starts a campaign and never guesses a source: when no folder is named the answer is `ask: ["source"]`.
 """
 import argparse
-import copy
-import hashlib
 import json
-import os
 import re
-import shutil
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cb_common import (append_jsonl, atomic_write_json, atomic_write_text, campaign_root, cb_home, ensure_layout, now_iso, paths,  # noqa: E402
-                       read_json, sha256_file)
+from cb_common import atomic_write_text, paths  # noqa: E402
 
-SOFT_MESSAGES = 300
-HARD_MESSAGES = 500
-UNRELATED_SHARE = 25.0
-UNRELATED_CHAT = 150
-MID_HANDOFF_MESSAGES = 350
-HARD_BYTES = 50 * 1024 * 1024
-NAME_PREFIX = "Campaign Builder for D&D 5e - "  # 0.2.6 (player request): trademark-safe fan-tool form; "&" in display names only
-MAX_TITLE = 40
-OPTIONS = ("fresh", "party", "universe")
-PREF_IDS = ["experience", "who_rolls", "dice_companion", "address", "hard_lines", "fight_pacing", "card_testing", "narration", "bookkeeping",
-            "status_block", "self_correct", "crits", "retcons", "mid_questions", "house_rules", "banned", "recommendations", "difficulty_tier"]
-STORY_IDS = ["setting_type", "tone", "enemies", "setting", "humor", "lethality", "story_fight_ratio", "twists"]
-
-MENU = """Your campaign is finished. What would you like next? You can pick one, mix them, or just describe what you want.
-  1) A whole new, unrelated campaign (a fresh world and a fresh party).
-  2) A new campaign with the same characters (keep their level and gear, or start them over at a level from 1 to 5).
-  3) A new campaign in the same world, set at a different time (tell me how many years later or earlier).
-Examples of mixing: 2 + 3 is the same characters in the same world years later. Or describe your own idea in a few sentences.
-I'll bring over what you choose, show you the carried answers so you can change them, and only ask what is missing."""
+SEALED_RX = re.compile(r"\b(sealed|secret|mystery|mysteries|hidden|revealed? in play|never revealed|twist|unrevealed|to be revealed|is real|are real|actually|turns out|secretly|the truth|in truth|the real|behind it all)\b", re.I)
+PARTY_RX = re.compile(r"\b(same (?:characters|party|heroes|four|group|crew)|previous (?:characters|party)|old (?:characters|party)|original (?:characters|party|heroes)|bring back (?:the|my))\b", re.I)
+NEWPARTY_RX = re.compile(r"\b(new (?:party|characters|heroes|group|crew)|different (?:party|characters))\b", re.I)
+UNIVERSE_RX = re.compile(r"\b(same (?:universe|world|land|realm|setting|continent|region|country)|years? (?:after|later|before|earlier|prior|on)|generations? (?:after|later|before)|set in the same)\b", re.I)
+FRESH_RX = re.compile(r"\b(unrelated|brand[- ]new world|totally new|completely new|fresh start|new world)\b", re.I)
+SETUP_RX = re.compile(r"\b(I|I'd|I'm|we|we'd|my|me|us|our|want|wants|like|love|prefer|wish|please|let's|maybe|could|should|would|can|"
+                      r"campaign|adventure|story|stories|game|setting|world|universe|land|realm|party|characters|heroes|level|levels|tone|"
+                      r"grimdark|heroic|dark|gritty|fights?|combat|same|new|fresh|years?|later|earlier|start|play|playing|focus|theme|vibe|"
+                      r"style|feel|like in|inspired)\b", re.I)
+YEARS_RX = re.compile(r"(\d{1,4})(?:\s*(?:-|–|to)\s*(\d{1,4}))?\s*years?\s+(after|later|before|earlier|prior to|on from)", re.I)
 
 
-def tree_stat_hash(root, skip_export=False):
-    """Cheap proof a folder was not touched: path, size, mtime of every file (skip_export: ignore OLD/export/, where the bible is written)."""
-    h = hashlib.sha256()
-    for dp, dn, fn in os.walk(root):
-        dn.sort()
-        if skip_export and Path(dp) == Path(root):
-            dn[:] = [d for d in dn if d != "export"]
-        for f in sorted(fn):
-            p = Path(dp) / f
-            try:
-                st = p.stat()
-            except OSError:
-                continue
-            h.update(f"{p.relative_to(root)}|{st.st_size}|{st.st_mtime_ns}\n".encode())
-    return h.hexdigest()
+def split_sentences(text):
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
 
 
-def tree_bytes(root):
-    return sum((Path(dp) / f).stat().st_size for dp, _, fn in os.walk(root) for f in fn if (Path(dp) / f).exists())
-
-
-def clean_title(title):
-    """0.2.6 (B7): keep letters of any alphabet (accents stay: "Éowyn's Rest"), digits, spaces and ' ’ : , . & ! -; drop the rest.
-    A title with no letter or digit is empty (refused)."""
-    import unicodedata
-    t = re.sub(r"[\x00-\x1f\x7f]", " ", unicodedata.normalize("NFC", str(title)))
-    t = "".join(ch for ch in t if ch.isalnum() or ch in " '’:,.&!-")
-    t = " ".join(t.split()).strip(" -")
-    if len(t) > MAX_TITLE:
-        cut = t[:MAX_TITLE].rsplit(" ", 1)[0] or t[:MAX_TITLE]
-        t = cut.strip(" -:,.")
-    if not any(ch.isalnum() for ch in t):
-        return ""
-    return t
-
-
-def slug(title):
-    """File, folder and id names: ASCII 'dnd' style, never '&' (0.2.6)."""
-    import unicodedata
-    s = unicodedata.normalize("NFKD", clean_title(title)).encode("ascii", "ignore").decode().lower().replace("&", " and ")
-    return re.sub(r"[^a-z0-9]+", "-", s).strip("-") or "campaign"
-
-
-def build_name(title):
-    t = clean_title(title)
-    if not t:
-        raise SystemExit("ERROR: the campaign title is empty after cleaning; the builder keeps its default name until a title is set")
-    return NAME_PREFIX + t
-
-
-# ------------------------------------------------------------------ self-check
-def check(old_root=None, options=("fresh",), chat_messages=None, old_share=None, mode="new-campaign", handoff_failed=False, size_bytes=None):
-    opts = [o for o in options if o in OPTIONS] or ["fresh"]
-    carries = "party" in opts or "universe" in opts
-    reasons, decision = [], "self"
-    if size_bytes is None and old_root and Path(old_root).is_dir():
-        size_bytes = tree_bytes(old_root)
-    factors = {"options": opts, "carries_party_or_world": carries, "chat_messages": chat_messages, "old_campaign_share_percent": old_share,
-               "old_campaign_bytes": size_bytes, "mode": mode}
-    if mode == "mid-campaign":
-        if chat_messages is not None and chat_messages >= MID_HANDOFF_MESSAGES:
-            decision = "new_builder"; reasons.append(f"my chat is long ({chat_messages} messages, limit {MID_HANDOFF_MESSAGES}) and everything I need is in the campaign files")
-        elif size_bytes and size_bytes >= HARD_BYTES:
-            decision = "new_builder"; reasons.append("the campaign state is very large")
-        else:
-            reasons.append("my chat is still light enough to keep going")
-    elif (chat_messages is not None and chat_messages >= HARD_MESSAGES) or (size_bytes and size_bytes >= HARD_BYTES):
-        decision = "new_builder"; reasons.append("I'm near my size limits (chat or campaign state)")
-    elif not carries:
-        if (old_share is not None and old_share >= UNRELATED_SHARE) or (chat_messages is not None and chat_messages >= UNRELATED_CHAT):
-            decision = "new_builder"
-            reasons.append("this is unrelated to the last story, and my chat is full of that story, so names and places could bleed into the new one")
-        else:
-            reasons.append("this is unrelated, but my chat holds very little of the old story, so there is no bleed-through risk")
-    else:
-        if chat_messages is not None and chat_messages >= SOFT_MESSAGES:
-            decision = "new_builder"; reasons.append(f"my chat is long ({chat_messages} messages); the carried party and lore come from files, so a fresh builder loses nothing")
-        else:
-            reasons.append("the carried party and lore come from files, so I can run it myself without mixing anything up")
-    if handoff_failed and decision == "new_builder":
-        decision = "self"; reasons.append("a separate builder could not be created, so I'm running it myself")
-    line = ("I'll run this new campaign myself" if decision == "self" else "I'm setting up a fresh builder for this new campaign") + ": " + reasons[0] + "."
-    if mode == "mid-campaign":
-        line = ("I'll keep running this campaign myself" if decision == "self" else "I'm handing this campaign to a fresh builder so it stays sharp") + ": " + reasons[0] + "."
-    return {"decision": decision, "reasons": reasons, "factors": factors, "line": line}
-
-
-# ------------------------------------------------------------------ party carry
-def is_dead(c):
-    return any(str(x).strip().lower() == "dead" for x in c.get("conditions", []))
-
-
-def rest_sheet(c):
-    c = copy.deepcopy(c)
-    c["hp"]["cur"] = c["hp"]["max"]; c["hp"]["temp"] = 0
-    c["conditions"] = []
-    for k, v in (c.get("spell_slots") or {}).items():
-        v["used"] = 0
-    for lu in c.get("limited_use", []):
-        lu["uses"] = lu["max"]
-    return c
-
-
-def restart_sheet(c, level):
-    """Rebuild a played sheet at `level` (1-5) from its own build record; refuses sheets with no usable record."""
-    import party_build as PB
-    b = c.get("build") or {}
-    src = copy.deepcopy(c)
-    cls, lvl, sub = PB.parse_class(b.get("from") or c["class"])
-    if lvl > 3:
-        raise SystemExit(f"ERROR: {c['name']} has no source record at level 1-3 (class {c['class']}); use --party-mode keep, or hand-write the sheet")
-    src["class"] = b.get("from") or c["class"]
-    ab = dict(c["abilities"])
-    for e in b.get("asi", []):
-        for k, v in (e.get("increase") or {}).items():
-            ab[k] -= v
-    src["abilities"] = ab
-    choices = {"subclass": b.get("subclass") or sub}
-    if b.get("asi"):
-        choices["asi"] = b["asi"]
-    sheet, _, _ = PB.build_sheet(src, level, {k: v for k, v in choices.items() if v})
-    sheet["pronouns"] = c["pronouns"]
-    sheet["id"], sheet["name"] = c["id"], c["name"]
-    return sheet
-
-
-def carry_party(old_root, mode, level, dead):
-    st = read_json(paths(old_root)["state"])
-    if st is None:
-        raise SystemExit("ERROR: the old campaign has no shared/state.json")
-    members = st["party"]
-    deads = [c["name"] for c in members if is_dead(c)]
-    if deads and dead != "exclude":
-        raise SystemExit(f"ERROR: {deads} died in the old campaign. Ask the player: leave them out (--dead exclude) or hand-write a return. Nothing carried.")
-    members = [c for c in members if not is_dead(c)]
-    if not members:
-        raise SystemExit("ERROR: no living party members to carry")
-    if mode == "restart":
-        if not 1 <= int(level) <= 5:
-            raise SystemExit("ERROR: --level must be 1 to 5")
-        out = [restart_sheet(c, int(level)) for c in members]
-        shared = {"gold": 0}
-        if st["party_shared"].get("formation"):
-            shared["formation"] = st["party_shared"]["formation"]
-    else:
-        out = [rest_sheet(c) for c in members]
-        shared = copy.deepcopy(st["party_shared"])
-    ids = {c["id"] for c in out}
-    if "formation" in shared:
-        f = shared["formation"]
-        shared["formation"] = {k: [i for i in v if i in ids] for k, v in f.items()}
-    problems = []
-    from campaign import check_state
-    probe = {"schema_version": 1, "campaign_id": "probe", "party": out, "party_shared": shared,
-             "location": {"region": "r", "place": "p", "day": 1, "hour": 8, "time": "morning", "clock_hours": 0, "travel_position": None},
-             "open_threads": [], "npcs_met": []}
-    problems = check_state(probe)
-    if problems:
-        raise SystemExit("ERROR: carried party invalid:\n  " + "\n  ".join(problems))
-    return {"party": out, "party_shared": shared}, deads
-
-
-# ------------------------------------------------------------------ create
-def interview_of(root):
-    iv = read_json(paths(root)["builder"] / "interview.json") if root else None
-    return {k: v["value"] for k, v in ((iv or {}).get("answers") or {}).items()}
-
-
-def is_builder_campaign(root):
-    return (Path(root) / "builder" / "lifecycle.json").exists() or (Path(root) / "shared" / "state.json").exists()
-
-
-def create(a):
-    opts = [o.strip() for o in a.options.split(",") if o.strip()]
-    bad = [o for o in opts if o not in OPTIONS]
-    if bad:
-        raise SystemExit(f"ERROR: unknown option(s) {bad}; use {list(OPTIONS)} (free-text ideas go in --idea-text)")
-    if "fresh" in opts and len(opts) > 1:
-        raise SystemExit("ERROR: 'fresh' is the unrelated option and cannot be mixed with party/universe")
-    old = Path(a.old_root).resolve() if a.old_root else None
-    foreign = Path(a.source_folder).resolve() if a.source_folder else None
-    src = old or foreign
-    carries = ("party" in opts) or ("universe" in opts)
-    if carries and not src:
-        raise SystemExit("ERROR: party/universe needs --old-root (a campaign this builder made) or --source-folder (any other campaign)")
-    if foreign and "party" in opts:
-        raise SystemExit("ERROR: sheets from a campaign this builder did not make are not converted; use universe (lore) and build the new party")
-    if "universe" in opts and not a.years:
-        raise SystemExit("ERROR: universe needs --years +N or -N (how far forward or back in time)")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", a.new_id):
-        raise SystemExit(f"ERROR: bad new campaign id {a.new_id!r}")
-    new = (src.parent if src else Path.home() / "campaigns") / a.new_id
-    if a.new_root:
-        new = Path(a.new_root).resolve()
-    if new.exists():
-        raise SystemExit(f"ERROR: {new} already exists; nothing is overwritten")
-    if src and (new == src or src in new.parents):
-        raise SystemExit("ERROR: the new campaign cannot live inside the source")
-    from usage_guard import decide
-    ug = decide(new.parent if new.parent.exists() else None, "builder_package", a.left)
-    before = tree_stat_hash(src, skip_export=bool(old)) if src else None
-    notes = []
-    # 1. world bible from the source (validated BEFORE anything is created)
-    bible_file = None
-    if "universe" in opts:
-        import lore_export as LE
-        if foreign:
-            import foreign_import as FI
-            bible, stats, _ = FI.build(foreign)
-            errs, _w = FI.validate_bible(bible)
-            if errs:
-                raise SystemExit("ERROR: the foreign bible does not validate:\n  " + "\n  ".join(errs[:5]))
-            tmp = Path(a.scratch or (Path.home() / "scratch" / "new-campaign-tmp" / a.new_id)); tmp.mkdir(parents=True, exist_ok=True)
-            bible_file = tmp / "world_bible.json"; atomic_write_json(bible_file, bible)
-        else:
-            old_b = LE.latest_bible(old)
-            b = LE.build(old)
-            if old_b is None or read_json(old_b).get("source") != b["source"]:
-                bible_file = LE.write_bible(old, b, md=not ug["low"])
-                notes.append(f"exported a world bible to {bible_file} (new file under the old campaign's export/)")
-            else:
-                bible_file = old_b
-            errs, _w = LE.validate(old, bible_file)
-            if errs:
-                raise SystemExit("ERROR: the world bible does not validate:\n  " + "\n  ".join(errs[:6]))
-    pdata = None
-    if "party" in opts:
-        pdata, deads = carry_party(old, a.party_mode, a.level, a.dead)
-        if deads:
-            notes.append(f"left out (died): {deads}")
-    try:
-        # 2. create the new folder
-        P = ensure_layout(new)
-        carry = P["builder"] / "carry"; carry.mkdir(parents=True, exist_ok=True)
-        decision = a.decision
-        chk = check(old, opts, a.chat_messages, a.old_share) if decision is None else {"decision": decision, "reasons": ["given"], "line": "", "factors": {}}
-        if decision is None:
-            decision = chk["decision"]
-        if decision not in ("self", "new_builder"):
-            raise SystemExit("ERROR: --decision is self or new_builder")
-        sealed_notes = []
-        if a.idea_text:
-            import idea as IDEA
-            r = IDEA.parse(a.idea_text)
-            atomic_write_text(carry / "idea.md", "# The player's idea (player-safe part)\n\n" + (r["premise_player_safe"] or "(none)") + "\n")
-            atomic_write_text(P["builder"] / "idea_sealed.md", "# The player's sealed idea lines (author only)\n\n" + "\n".join(f"- {s}" for s in r["sealed_sentences"]) + "\n")
-            sealed_notes = r["sealed_sentences"]
-        years = None
-        if "universe" in opts:
-            import lore_import as LI
-            role = a.party_role or ("present" if "party" in opts else "legend")
-            lore, pending = LI.do_import(old, new, a.years, role, str(bible_file))
-            years = lore["gap"]["years"]
-            notes.append(f"lore imported: {len(lore['npcs'])} NPCs, {len(lore['places'])} places, shift {years:+d} years; {len(pending)} decisions pending")
-        if sealed_notes:
-            sf = P["builder"] / "lore_sealed.json"
-            sd = read_json(sf) or {"schema": 1, "sealed": {}, "rule": "builder side only"}
-            sd["sealed"].setdefault("author_notes", []).extend(sealed_notes)
-            atomic_write_json(sf, sd)
-        # 3. party + prefill
-        pre = {}
-        oi = interview_of(old) if old else {}
-        for k in PREF_IDS:
-            if k in oi:
-                pre[k] = {"value": oi[k], "from": f"player preference, {old.name}'s interview"}
-        if "universe" in opts:
-            for k in STORY_IDS:
-                if k in oi:
-                    pre[k] = {"value": oi[k], "from": f"same universe, {old.name}'s interview"}
-        if pdata:
-            atomic_write_json(carry / "party.json", pdata)
-            lv = sorted({c["level"] for c in pdata["party"]})
-            pre["party"] = {"value": f"{len(pdata['party'])} characters, all the player's, carried from {old.name}: " +
-                            "; ".join(f"{c['name']} ({c['pronouns']}, {c['class']})" for c in pdata["party"]) + ". Sheets exact from the files.", "from": "same party"}
-            pre["sheets"] = {"value": "use the carried sheets in builder/carry/party.json exactly (no rebuild)", "from": "same party"}
-            pre["start_level"] = {"value": f"level {min(lv)} start; end level from campaign length; milestone leveling", "from": f"same party ({a.party_mode})"}
-            pre["companions"] = {"value": "no", "from": "same party"}
-            if a.party_mode == "restart":
-                pre["start_level"]["from"] = f"same party, restarted at level {a.level}"
-            bj = []
-            if bible_file:
-                bb = read_json(bible_file)
-                bj = [f"- {n['name']} ({n['pronouns']}), {n['role']}: {n['relationship_to_party']}" for n in bb["revealed"]["npcs"] if n["fate"] != "dead"][:40]
-            else:
-                import lore_export as LE2
-                try:
-                    bb = LE2.build(old)
-                    bj = [f"- {n['name']} ({n['pronouns']}), {n['role']}: {n['relationship_to_party']}" for n in bb["revealed"]["npcs"] if n["fate"] != "dead"][:40]
-                except SystemExit:
-                    bj = []
-            atomic_write_text(carry / "party_backstory.md", "# Party backstory (player-safe; NPC relationships as the party left them)\n\n" +
-                              "\n".join(bj or ["- (none recorded)"]) + "\n")
-        atomic_write_json(carry / "prefill.json", {"schema": 1, "carried": opts, "answers": pre,
-                                                    "note": "show every carried answer to the player; they may change any of them"})
-        # 4. rules profile
-        import rules_profile as RP
-        prof = RP.build(new, source_root=old if (old and is_builder_campaign(old)) else None, source_folder=foreign, interview_from=old)
-        RP.write(new, prof)
-        # 5. settings + lineage
-        st = {"parent_campaign": src.name if src else None, "carried": opts, "time_shift_years": years, "builder_decision": decision,
-              "party_mode": a.party_mode if "party" in opts else None}
-        if old and (read_json(old / "settings.json") or {}).get("card_testing"):
-            st["card_testing"] = read_json(old / "settings.json")["card_testing"]
-        atomic_write_json(new / "settings.json", st)
-        atomic_write_json(P["builder"] / "previous_campaign.json",
-                          {"previous_campaign": src.name if src else None, "previous_root": str(src) if src else None, "created_at": now_iso(new),
-                           "options": opts, "years": years, "party_mode": a.party_mode if "party" in opts else None, "level": a.level,
-                           "source_kind": "foreign" if foreign else "builder" if old else "none", "reason": a.reason or "",
-                           "decision": decision, "decision_line": chk["line"], "idea": bool(a.idea_text)})
-        atomic_write_json(P["builder"] / "new_campaign_check.json", chk)
-        append_jsonl(P["builder"] / "carry_log.jsonl", {"at": now_iso(new), "op": "create", "options": opts, "decision": decision, "notes": notes})
-        # 6. supplies pin (so the new builder, or this one, starts with the kit version it will use)
-        from supplies import pin
-        pin(new, cb_home())
-        # 7. leak check on everything DM/player readable, and the old folder is unchanged
-        import lore_import as LI2
-        bad = LI2.leakcheck(new)
-        if bad:
-            raise SystemExit("ERROR: sealed lore reached a readable file:\n  " + "\n  ".join(bad))
-        if src:
-            if before != tree_stat_hash(src, skip_export=bool(old)):
-                raise SystemExit(f"ERROR: the source folder changed during the run ({src}); stop and tell the owner")
-    except BaseException:
-        if new.exists():  # never delete: a failed create is renamed aside so the id can be reused
-            from datetime import datetime
-            os.replace(new, new.parent / f"{new.name}.failed-{datetime.now():%Y%m%d-%H%M%S}")
-        raise
-    return new, chk, notes, ug, before
-
-
-# ------------------------------------------------------------------ package
-def manifest_files(root):
-    P = paths(root)
-    prev = read_json(P["builder"] / "previous_campaign.json", {}) or {}
-    files = ["settings.json", "builder/previous_campaign.json", "builder/carry/prefill.json", "shared/rules_profile.json", "shared/rules_profile.md",
-             "builder/new_builder/startup.md"]
-    opts = prev.get("options") or []
-    if "universe" in opts:
-        files += ["shared/lore.json", "builder/lore_sealed.json", "builder/lore_import_report.md"]
-    if "party" in opts:
-        files += ["builder/carry/party.json", "builder/carry/party_backstory.md"]
-    if prev.get("idea"):
-        files += ["builder/carry/idea.md"]
-    pin = list((P["supplies_pinned"]).glob("*/manifest.json"))
-    files += [str(f.relative_to(root)) for f in pin]
-    return files
-
-
-def startup_text(root, kind, name_line, title):
-    home = cb_home()
-    instr = (home / "builder" / "INSTRUCTIONS.md").read_text(encoding="utf-8")
-    prev = read_json(paths(root)["builder"] / "previous_campaign.json", {}) or {}
-    if kind == "handoff":
-        head = f"""# You are taking over a campaign mid-way as a fresh Campaign Builder for D&D 5e
-Campaign root: {root}. Everything is in files. Run `python3 {home}/scripts/lifecycle.py --root {root} resume --as-bot <your id>` and do exactly that next step.
-The previous builder has stopped acting on this campaign. Do not look for its chat. {name_line}
-"""
-    else:
-        head = f"""# You are a fresh Campaign Builder for D&D 5e, for ONE campaign
-Campaign: {prev.get('previous_campaign') and 'a sequel/new campaign' or 'a new campaign'} ({root.name}); working title: {title or 'not set yet'}. Campaign root: {root}.
-Everything you need is inside that folder: `builder/carry/` (prefill.json = the player's carried answers, party.json/party_backstory.md if the party carries,
-idea.md if the player sent an idea), `shared/lore.json` (revealed world lore, time-shifted; DMs read it with `campaign.py get lore`), `shared/rules_profile.md`
-(the player's standing rules; it goes into every DM's kit), `builder/lore_sealed.json` (AUTHOR ONLY: never into a DM kit, DM folder, shared/ or player text).
-Do NOT open any other campaign folder, including the one this came from. Nothing in your chat history applies: you start clean.
-First: `python3 {home}/scripts/new_campaign.py --root {root} package-check` (must pass). Then run the interview with `interview.py --root {root} prefill`:
-show the carried answers, let the player change them, ask only what is missing, record with `--carried-ok`. {name_line}
-Open with one friendly line saying what you carried over, then continue. The player did nothing to set you up; keep it that way.
-"""
-    return head + "\n---\n\n" + instr
-
-
-def package_build(root, kind="new", title=None):
-    root = Path(root)
-    P = paths(root)
-    d = P["builder"] / "new_builder"; d.mkdir(parents=True, exist_ok=True)
-    nm = None
-    lc = read_json(P["lifecycle"]) or {}
-    t = title or ((lc.get("renames") or [{}])[-1].get("title") if lc.get("renames") else None)
-    name_line = (f"Your profile name is `{build_name(t)}` (name only; keep your description and title)." if t
-                 else "Your title is not set yet: when the interview and plan settle it, run `lifecycle.py name --title T` and rename yourself to the name it prints.")
-    atomic_write_text(d / "startup.md", startup_text(root, kind, name_line, t))
-    files = manifest_files(root) if kind == "new" else handoff_files(root)
-    man = {"schema": 1, "kind": kind, "root": str(root), "built_at": now_iso(root), "supplies_version": cb_home() and read_json(cb_home() / "supplies" / "manifest.json")["supplies_version"],
-           "bot_name": build_name(t) if t else None, "files": {f: sha256_file(root / f) for f in files if (root / f).exists()}, "missing_at_build": [f for f in files if not (root / f).exists()]}
-    atomic_write_json(d / "PACKAGE.json", man)
-    hf = P["builder"] / "builder_handoff.json"
-    if not hf.exists():
-        atomic_write_json(hf, {"state": "PACKAGED", "kind": kind, "attempts": 0, "events": [{"at": now_iso(root), "event": "packaged"}], "bot": None, "name": man["bot_name"]})
-    return man
-
-
-def handoff_files(root):
-    P = paths(root)
-    files = ["builder/lifecycle.json", "builder/interview.json", "builder/plan.md", "builder/canon/npc_registry.json", "shared/state.json", "settings.json",
-             "builder/new_builder/startup.md"]
-    files += [str(f.relative_to(root)) for f in sorted(P["cards"].glob("card_*.md"))]
-    files += [str(f.relative_to(root)) for f in sorted(P["sealed"].glob("card_*.md"))]
-    files += [str(f.relative_to(root)) for f in sorted(P["handoffs"].glob("handoff_*.json"))]
-    files += [str(f.relative_to(root)) for f in P["supplies_pinned"].glob("*/manifest.json")]
-    for opt in ("shared/lore.json", "builder/lore_sealed.json", "shared/rules_profile.json", "shared/rules_profile.md"):
-        if (root / opt).exists():
-            files.append(opt)
-    return files
-
-
-def package_check(root):
-    root = Path(root)
-    P = paths(root)
-    res = []
-    def ok(name, cond, detail=""):
-        res.append({"check": name, "ok": bool(cond), "detail": detail if not cond else ""})
-    pf = P["builder"] / "new_builder" / "PACKAGE.json"
-    man = read_json(pf)
-    ok("package manifest exists", man is not None, "run package-build")
-    if man is None:
-        return res
-    miss = [f for f in man["files"] if not (root / f).exists()]
-    ok("every manifest file exists", not miss, str(miss[:4]))
-    bad = [f for f, h in man["files"].items() if (root / f).exists() and sha256_file(root / f) != h]
-    ok("every manifest file matches its sha256", not bad, str(bad[:4]))
-    ok("nothing required was missing when packaged", not man.get("missing_at_build"), str(man.get("missing_at_build")))
-    from supplies import verify
-    try:
-        hm = read_json(cb_home() / "supplies" / "manifest.json")
-        pins = [p.name for p in P["supplies_pinned"].iterdir()] if P["supplies_pinned"].is_dir() else []
-        ok("supplies pinned", bool(pins), "no builder/supplies_pinned/<version>")
-        ok("pinned version equals the installed version", hm["supplies_version"] in pins, f"pinned {pins}, installed {hm['supplies_version']}")
-        ok("installed supplies verify", not verify(cb_home()), str(verify(cb_home())[:2]))
-    except (OSError, TypeError) as e:
-        ok("supplies readable", False, str(e))
-    st = (P["builder"] / "new_builder" / "startup.md")
-    txt = st.read_text(encoding="utf-8") if st.exists() else ""
-    ok("startup.md exists, no placeholder, names the root", bool(txt) and "{{" not in txt and str(root) in txt, "")
-    prev = read_json(P["builder"] / "previous_campaign.json", {}) or {}
-    kind = man.get("kind", "new")
-    if kind == "new":
-        old_path = prev.get("previous_root")
-        ok("startup.md never points at the old folder", not old_path or old_path not in txt, old_path)
-        opts = prev.get("options") or []
-        ok("lineage options valid", bool(opts) and all(o in OPTIONS for o in opts), str(opts))
-        if "universe" in opts:
-            ok("lore present (shared/lore.json)", (P["shared"] / "lore.json").exists())
-            ok("sealed lore present on the author side", (P["builder"] / "lore_sealed.json").exists())
-        if "party" in opts:
-            ok("carried party present", (P["builder"] / "carry" / "party.json").exists())
-        rp = read_json(P["shared"] / "rules_profile.json")
-        ok("rules profile present with rules", bool(rp and rp.get("rules")), "")
-        mdp = P["shared"] / "rules_profile.md"
-        import rules_profile as RP
-        ok("rules profile text within the kit cap", mdp.exists() and mdp.stat().st_size <= RP.room(root), f"{mdp.stat().st_size if mdp.exists() else 0} bytes, room {RP.room(root)}")
-        # sealed only author-side
-        import lore_import as LI
-        leaks = LI.leakcheck(root)
-        ok("no sealed lore in any DM- or player-readable file", not leaks, str(leaks[:2]))
-        lj = P["shared"] / "lore.json"
-        if lj.exists():
-            ok("shared/lore.json has no sealed layer or secret field", not _has_key(read_json(lj), {"secret", "sealed", "npc_secrets", "sealed_sections", "unmet_npcs"}), "")
-        # carried consistency
-        names, probs = [], []
-        pj = P["builder"] / "carry" / "party.json"
-        if pj.exists():
-            party = read_json(pj)["party"]
-            for c in party:
-                if c.get("pronouns") not in ("he/him", "she/her", "they/them"):
-                    probs.append(f"{c['name']}: pronouns {c.get('pronouns')!r}")
-                names.append(c["name"].lower())
-        if lj.exists():
-            lore = read_json(lj)
-            for n in lore["npcs"]:
-                if n.get("gender") in ("male", "female") and n.get("pronouns") != {"male": "he/him", "female": "she/her"}[n["gender"]]:
-                    probs.append(f"{n['name']}: pronouns vs gender")
-                names.append(n["name"].lower())
-            if pj.exists():
-                members = {m["name"].lower() for m in (lore.get("legend") or {}).get("members", [])}
-        dup = [n for n in set(names) if names.count(n) > 1]
-        ok("carried pronouns and genders are consistent", not probs, str(probs[:3]))
-        ok("carried names are distinct (party and NPCs)", not dup, str(dup[:3]))
-        pre = read_json(P["builder"] / "carry" / "prefill.json", {}) or {}
-        qids = {q["id"] for q in read_json(cb_home() / "content" / "interview_questions.json")["questions"]}
-        unknown = [k for k in (pre.get("answers") or {}) if k not in qids]
-        ok("every pre-filled answer is a real interview question", not unknown, str(unknown))
-        ok("lineage recorded in settings.json", (read_json(root / "settings.json", {}) or {}).get("carried") == opts, "")
-    else:
-        lc = read_json(P["lifecycle"])
-        ok("lifecycle journal present", bool(lc and lc.get("journal") is not None), "")
-        j = (lc or {}).get("journal") or []
-        last = j[-1]["step"] if j else None
-        ok("no DM is mid-card (a DM would message the old builder)", last not in ("DM_ACTIVE", "AWAIT_HANDOFF", "SPAWNING"), f"last step {last}")
-        ok("canon registry and plan present", (P["canon"] / "npc_registry.json").exists() and (P["builder"] / "plan.md").exists())
-        from campaign import check_state
-        s = read_json(P["state"])
-        ok("state is consistent", s is not None and not check_state(s, (read_json(P["npc_shared"], {"npcs": []}) or {"npcs": []})["npcs"]), "")
-        import lore_import as LI
-        ok("no sealed lore in any DM- or player-readable file", not LI.leakcheck(root), "")
-    return res
-
-
-def _has_key(x, keys):
-    if isinstance(x, dict):
-        return any(k in keys or _has_key(v, keys) for k, v in x.items())
-    if isinstance(x, list):
-        return any(_has_key(v, keys) for v in x)
-    return False
-
-
-# ------------------------------------------------------------------ bot creation protocol
-def hf_path(root):
-    return paths(root)["builder"] / "builder_handoff.json"
-
-
-def request_bot(root):
-    root = Path(root)
-    res = package_check(root)
-    failed = [r for r in res if not r["ok"]]
-    if failed:
-        raise SystemExit("ERROR: the package is not complete, so no bot is requested:\n  " + "\n  ".join(f"{r['check']}: {r['detail']}" for r in failed))
-    hf = read_json(hf_path(root))
-    man = read_json(paths(root)["builder"] / "new_builder" / "PACKAGE.json")
-    if hf["state"] in ("HANDED_OFF",):
-        return f"already handed off to {hf['bot']}; nothing to do", hf
-    if hf["state"] == "FALLBACK_SELF" or hf["attempts"] >= 2:
-        return "bot creation already failed twice: keep running the campaign yourself", hf
-    hf["attempts"] += 1; hf["state"] = "REQUESTED"
-    name = man.get("bot_name") or "Campaign Builder for D&D 5e"
-    hf["events"].append({"at": now_iso(root), "event": f"requested attempt {hf['attempts']}"})
-    atomic_write_json(hf_path(root), hf)
-    msg = (f"BOT REQUEST (attempt {hf['attempts']} of 2): create ONE bot named '{name}' whose instructions are the file "
-           f"{paths(root)['builder'] / 'new_builder' / 'startup.md'} (attach no skills; it uses the shared home ~/campaign-builder). "
-           f"Then run: new_campaign.py --root {root} bot-result --ok --bot-id <id>   (or --failed --reason ...)")
-    return msg, hf
-
-
-def bot_result(root, ok, bot_id=None, reason=""):
-    root = Path(root)
-    hf = read_json(hf_path(root))
-    if hf is None:
-        raise SystemExit("ERROR: no builder_handoff.json; run package-build first")
-    man = read_json(paths(root)["builder"] / "new_builder" / "PACKAGE.json") or {}
-    name = man.get("bot_name") or "the new builder"
-    if hf["state"] == "HANDED_OFF":
-        return "already handed off", hf, ""
-    if ok:
-        if not (bot_id or "").strip():
-            raise SystemExit("ERROR: --bot-id is required when the bot exists")
-        hf.update({"state": "HANDED_OFF", "bot": bot_id}); hf["events"].append({"at": now_iso(root), "event": f"bot created: {bot_id}"})
-        atomic_write_json(hf_path(root), hf)
-        return "handed off", hf, f"{name} is ready: open it in your sidebar."
-    hf["events"].append({"at": now_iso(root), "event": f"attempt {hf['attempts']} failed: {reason}"})
-    if hf["attempts"] < 2:
-        hf["state"] = "PACKAGED"
-        atomic_write_json(hf_path(root), hf)
-        return "retry once", hf, ""
-    hf["state"] = "FALLBACK_SELF"
-    atomic_write_json(hf_path(root), hf)
-    return "keep going yourself", hf, "I couldn't set up a separate builder for this, so I'll run it myself."
-
-
-def holder(root):
-    hf = read_json(hf_path(root))
-    if hf and hf["state"] == "HANDED_OFF":
-        return hf["bot"]
+def find_source(text, campaigns_dir):
+    cd = Path(campaigns_dir).expanduser()
+    m = re.search(r"(/[\w./~-]*/campaigns/[\w-]+)", text) or re.search(r"(~/campaigns/[\w-]+)", text)
+    if m:
+        return str(Path(m.group(1)).expanduser())
+    if cd.is_dir():
+        names = sorted([p.name for p in cd.iterdir() if p.is_dir()], key=len, reverse=True)
+        low = text.lower()
+        for n in names:
+            if re.search(rf"\b{re.escape(n.lower())}\b", low) and n.lower() not in ("new", "retired", "archive_notes"):
+                return str(cd / n)
     return None
+
+
+def parse(text, campaigns_dir="~/campaigns"):
+    t = " ".join(text.split())
+    src = find_source(t, campaigns_dir)
+    opts = []
+    party = bool(PARTY_RX.search(t)) and not NEWPARTY_RX.search(t)
+    uni = bool(UNIVERSE_RX.search(t)) or bool(src and not party)
+    if party:
+        opts.append("party")
+    if uni:
+        opts.append("universe")
+    if not opts:
+        opts = ["fresh"] if (FRESH_RX.search(t) or not src) else ["universe"]
+    years, rng, note = None, None, ""
+    m = YEARS_RX.search(t)
+    if m:
+        lo = int(m.group(1)); hi = int(m.group(2)) if m.group(2) else lo
+        sign = -1 if m.group(3).lower() in ("before", "earlier", "prior to") else 1
+        years = sign * ((lo + hi) // 2)
+        if hi != lo:
+            rng = [sign * lo, sign * hi]
+            note = f"a range ({lo}-{hi}) was given; its middle ({abs(years)}) is used: confirm or change"
+    sents = split_sentences(t)
+    sealed = [s for s in sents if SEALED_RX.search(s)]
+    # 0.2.6 (B4): a later sentence that states a story fact (not a request about the campaign's setup) is treated as a secret
+    # by default, e.g. "The grey heart had a twin." The builder confirms these with the player (ask: confirm_secrets).
+    guessed = [s for i, s in enumerate(sents) if i > 0 and s not in sealed and not SETUP_RX.search(s)]
+    sealed += guessed
+    safe = [s for s in sents if s not in sealed]
+    ask = []
+    if guessed:
+        ask.append("confirm_secrets")
+    if ("universe" in opts or "party" in opts) and not src:
+        ask.append("source")
+    if "universe" in opts and years is None:
+        ask.append("years")
+    if "party" in opts:
+        ask.append("party_mode")
+    return {"source_campaign": src, "options": opts, "years": years, "years_range": rng, "years_note": note,
+            "premise_player_safe": " ".join(safe)[:900], "sealed_sentences": sealed, "ask": ask, "free_text": t}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("menu")
-    c = sub.add_parser("check"); c.add_argument("--old-root"); c.add_argument("--options", default="fresh"); c.add_argument("--chat-messages", type=int)
-    c.add_argument("--old-share", type=float); c.add_argument("--mode", default="new-campaign", choices=["new-campaign", "mid-campaign"])
-    c.add_argument("--handoff-failed", action="store_true")
-    cr = sub.add_parser("create"); cr.add_argument("--old-root"); cr.add_argument("--source-folder"); cr.add_argument("--new-id", required=True)
-    cr.add_argument("--new-root"); cr.add_argument("--options", required=True); cr.add_argument("--party-mode", choices=["keep", "restart"], default="keep")
-    cr.add_argument("--level", type=int, default=1); cr.add_argument("--dead", default="error"); cr.add_argument("--years"); cr.add_argument("--party-role", choices=["legend", "present", "none"])
-    cr.add_argument("--idea-text"); cr.add_argument("--decision"); cr.add_argument("--left", type=float); cr.add_argument("--reason", default="")
-    cr.add_argument("--chat-messages", type=int); cr.add_argument("--old-share", type=float); cr.add_argument("--scratch")
-    pb = sub.add_parser("package-build"); pb.add_argument("--kind", default="new", choices=["new", "handoff"]); pb.add_argument("--title")
-    sub.add_parser("package-check")
-    sub.add_parser("request-bot")
-    br = sub.add_parser("bot-result"); br.add_argument("--ok", action="store_true"); br.add_argument("--failed", action="store_true"); br.add_argument("--bot-id"); br.add_argument("--reason", default="")
-    hb = sub.add_parser("handoff-builder"); hb.add_argument("--reason", required=True); hb.add_argument("--chat-messages", type=int)
-    sub.add_parser("status")
+    p = sub.add_parser("parse"); p.add_argument("--text", required=True); p.add_argument("--campaigns-dir", default="~/campaigns"); p.add_argument("--root")
     a = ap.parse_args(argv)
-    if a.cmd == "menu":
-        print(MENU); return 0
-    if a.cmd == "check":
-        r = check(a.old_root, [o.strip() for o in a.options.split(",")], a.chat_messages, a.old_share, a.mode, a.handoff_failed)
-        print(json.dumps(r, indent=2)); return 0
-    if a.cmd == "create":
-        new, chk, notes, ug, _ = create(a)
-        print(f"NEW CAMPAIGN {a.new_id} at {new}")
-        print(f"decision: {chk['decision']}. TELL THE PLAYER: {chk['line'] or '(decision given)'}")
-        for n in notes: print(f"  {n}")
-        if ug["line"]: print(f"  usage: {ug['line']}")
-        print(f"next: " + ("package-build + request-bot (a fresh builder runs it)" if chk["decision"] == "new_builder" else "run the interview here: interview.py prefill, then record --carried-ok"))
-        return 0
+    r = parse(a.text, a.campaigns_dir)
+    if a.root:
+        P = paths(a.root)
+        (P["builder"] / "carry").mkdir(parents=True, exist_ok=True)
+        atomic_write_text(P["builder"] / "carry" / "idea.md", "# The player's idea (player-safe part)\n\n" + (r["premise_player_safe"] or "(none)") + "\n")
+        atomic_write_text(P["builder"] / "idea_sealed.md", "# The player's sealed idea lines (author only; revealed in play)\n\n" + "\n".join(f"- {s}" for s in r["sealed_sentences"]) + "\n")
+    print(json.dumps({k: v for k, v in r.items() if k != "free_text"}, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+~~~~~~
+
+<!-- FILE: scripts/interview.py sha256=21a5c38aa957e9d5db3420b6535bf7aad89140cdf02e480697779fe9bd4f4716 -->
+~~~~~~python
+#!/usr/bin/env python3
+"""Interview runner. The player picks Standard (15) or Custom (27) BEFORE any question (Q6).
+Edition is fixed to 5e 2014 in the first shipped template and is never asked (Q1).
+
+  interview.py path-question                        the one question asked first
+  interview.py questions --path standard|custom [--with-optional]   numbered batches to ask
+  interview.py record --path standard --answers answers.json [--carried-ok]   writes builder/interview.json (defaults fill the rest)
+  interview.py prefill [--root R] [--path standard|custom]     (0.2.5) answers carried over from an earlier campaign: show them all to the
+        player, let them change any; then record with --carried-ok so the unchanged ones are stored as source 'carried'.
+  interview.py start-level                          prints the chosen starting level (1-5) for party_build.py
+  interview.py style-profile                        writes builder/style_profile.md and prints the read-back
+  interview.py reconcile [--root R] [--setting-type T] [--tone T] [--refs TEXT]
+      if named examples span genres or conflict with the setting, prints a one-question follow-up (JSON)
+  interview.py record-touchstones --notes TEXT      saves touchstone_notes on interview.json for plan-and-cards
+"""
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cb_common import atomic_write_json, atomic_write_text, campaign_root, ensure_layout, now_iso, paths, read_json  # noqa: E402
+
+BANK = Path(__file__).resolve().parent.parent / "content" / "interview_questions.json"
+
+
+def bank(path=None):
+    return json.loads(Path(path or BANK).read_text(encoding="utf-8"))
+
+
+def selected(b, path, with_optional=False):
+    if path not in ("standard", "custom"):
+        raise SystemExit("ERROR: path must be standard or custom; ask the path question first")
+    qs = [q for q in b["questions"] if q[path]]
+    if path == "custom" and with_optional:
+        qs += [q for q in b["questions"] if q.get("optional")]
+    return qs
+
+
+def parse_start_level(text):
+    """First whole number 1-5 in the answer ('level 5 start...' -> 5). Raises on none (tables cover levels 1-5)."""
+    words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+    s = re.sub(r"\b(" + "|".join(words) + r")\b", lambda w: str(words[w.group(1).lower()]), str(text), flags=re.I)
+    m = re.search(r"\b(\d{1,2})(?:st|nd|rd|th)?\b", s)
+    if not m:
+        raise SystemExit(f"ERROR: could not read a starting level from '{text}'. Ask again: a number from 1 to 5")
+    n = int(m.group(1))
+    if not 1 <= n <= 5:
+        raise SystemExit(f"ERROR: this template builds sheets for levels 1-5; '{text}' says {n}. Ask the player to pick 1-5")
+    return n
+
+
+def batches(qs, size):
+    return [qs[i:i + size] for i in range(0, len(qs), size)]
+
+
+def record(root, path, answers, b=None, with_optional=False, carried_ok=False):
+    b = b or bank()
+    qs = selected(b, path, with_optional)
+    asked = {q["id"] for q in qs}
+    unknown = set(answers) - {q["id"] for q in b["questions"]}
+    if unknown:
+        raise SystemExit(f"ERROR: unknown answer ids: {sorted(unknown)}")
+    if "edition" in answers:
+        raise SystemExit("ERROR: edition is not asked in the first shipped template (5e 2014 only)")
+    extra = set(answers) - asked
+    if extra:
+        raise SystemExit(f"ERROR: answers given for questions not on the {path} path: {sorted(extra)}")
+    if "start_level" in answers:
+        parse_start_level(answers["start_level"])  # refuse an unreadable or unsupported level before anything is written
+    carried = (read_json(paths(root)["builder"] / "carry" / "prefill.json") or {}).get("answers", {})
+    pending = [k for k in carried if k in asked and k not in answers]
+    if pending and not carried_ok:
+        raise SystemExit("ERROR: carried answers not confirmed: " + ", ".join(pending) + ". Show them to the player (`interview.py prefill`), "
+                         "then record with --carried-ok (or answer them)")
+    carried_ids = set((read_json(paths(root)["builder"] / "carry" / "prefill.json") or {}).get("answers", {})) if carried_ok else set()
+    missing = [q["id"] for q in qs if q["id"] not in answers and q["id"] not in carried_ids and q["default"] is None]
+    if missing:
+        raise SystemExit(f"ERROR: these have no default and must be answered: {missing}")
+    out = {"path": path, "recorded_at": now_iso(root), "edition": b["edition"]["value"], "answers": {}}
+    for q in b["questions"]:
+        if q["id"] in answers:
+            out["answers"][q["id"]] = {"value": answers[q["id"]], "source": "player"}
+        elif q["id"] in carried and carried_ok:
+            out["answers"][q["id"]] = {"value": carried[q["id"]]["value"], "source": "carried", "from": carried[q["id"]].get("from", "")}
+        else:
+            out["answers"][q["id"]] = {"value": q["default"], "source": "default"}
+    asked_n = sum(1 for v in out["answers"].values() if v["source"] == "player")
+    out["asked_count"] = len(qs)
+    out["answered_count"] = asked_n
+    ensure_layout(root)
+    atomic_write_json(paths(root)["builder"] / "interview.json", out)
+    s = read_json(Path(root) / "settings.json", {}) or {}
+    s["watchdog_enabled"] = False  # scheduled watchdog removed 2026-12-05; never enable
+    s["start_level"] = parse_start_level(out["answers"]["start_level"]["value"])
+    s["dm_message_cap"] = 250  # fixed (Q7); the interview never asks about session length or messages per sitting
+    from combat_mode import mode_from_answer
+    fp = out["answers"].get("fight_pacing", {}).get("value", "2")
+    try:
+        s["combat_mode"] = mode_from_answer(fp)  # fight_pacing answer -> 1 turn-by-turn, 2 bosses turn-by-turn/others auto, 3 all auto
+    except ValueError:
+        raise SystemExit(f"ERROR: fight_pacing must be 1, 2 or 3 (got {fp!r})")
+    from card_check import parse_mode, DEFAULT as CT_DEFAULT
+    ct = out["answers"].get("card_testing", {}).get("value", "2")
+    try:
+        s["card_testing"] = parse_mode(ct)  # 1 full, 2 quick (default), 3 none; changeable later (card_check.py set)
+    except ValueError:
+        raise SystemExit(f"ERROR: card_testing must be 1, 2 or 3 (got {ct!r})")
+    from difficulty import parse_tier
+    dt = out["answers"].get("difficulty_tier", {}).get("value", "3")
+    try:
+        s["difficulty_tier"] = parse_tier({"1": "easy", "2": "normal", "3": "hard", "4": "brutal"}.get(str(dt).strip(), dt))  # 0.2.6
+    except ValueError as ex:
+        raise SystemExit(f"ERROR: difficulty_tier: {ex}")
+    from plan_cards import ratio_bucket
+    sfr = out["answers"].get("story_fight_ratio", {}).get("value", "even split")
+    if ratio_bucket(sfr) is None:  # 0.2.6: never record a ratio the fights-per-card check cannot read
+        raise SystemExit(f"ERROR: story_fight_ratio: could not read '{sfr}'. Ask again: 1 story-heavy, 2 even split, or 3 fight-heavy")
+    s["story_fight_ratio"] = ratio_bucket(sfr)
+    s["staged_bosses"] = True  # 0.2.7 (the owner 2026-12-12): boss / set-piece fights are staged; the stage count comes from difficulty_tier
+    # 0.2.7 (playtest m15/B14): the BOOTSTRAP step 4 keys are always present, whichever ran first (never overwritten if set)
+    s.setdefault("scripts_dir", str(Path(__file__).resolve().parent))
+    s.setdefault("dice_companion_url", "")
+    s.setdefault("watchdog_threshold_minutes", 60)
+    atomic_write_json(Path(root) / "settings.json", s)
+    # 0.2.6: every campaign gets a rules profile (tone, lethality, hard lines, address, narration, crits, difficulty...) in its DM kits
+    import rules_profile as RP
+    prev = read_json(paths(root)["builder"] / "previous_campaign.json") or {}
+    pr = prev.get("previous_root")
+    kind = prev.get("source_kind")
+    RP.write(root, RP.build(root, source_root=pr if kind == "builder" else None, source_folder=pr if kind == "foreign" else None,
+                            interview_from=pr if kind == "builder" else None))
+    return out
+
+
+def _tier(root):
+    from difficulty import get_tier, DESCRIBE
+    t = get_tier(root)
+    return f"{t} ({DESCRIBE[t]})" if t else "not set (before 0.2.6)"
+
+
+def style_profile(root):
+    iv = read_json(paths(root)["builder"] / "interview.json")
+    if iv is None:
+        raise SystemExit("ERROR: no interview.json")
+    a = {k: v["value"] for k, v in iv["answers"].items()}
+    party = a["party"]
+    if isinstance(party, list):
+        party_s = "; ".join(f"{c['name']} ({c['pronouns']}, {c['class']})" for c in party)
+    else:
+        party_s = str(party)
+    lvl = parse_start_level(a["start_level"]) if a.get("start_level") else "not recorded"
+    notes = (iv.get("touchstone_notes") or {}).get("value") or ""
+    touch_line = f"- Touchstone notes: {notes}\n" if notes else ""
+    md = f"""# Style profile (tester persona)
+
+Path: {iv['path']} · Edition: {iv['edition']}
+
+- Experience: {a['experience']}. Rolls: {a['who_rolls']}. Address as: {a['address']}. Start level: {lvl}.
+- Tone: {a['tone']}. Setting type: {a['setting_type']}. Humor: {a['humor']}. Story vs fights: {_ratio_label(a['story_fight_ratio'])}. Lethality: {a['lethality']}.
+- Hard lines: {a['hard_lines']}. Enemies: {a['enemies']}.
+- Party: {party_s}.
+- Narration: {a['narration']}. Fights: {a['fight_pacing']}. Fight difficulty: {_tier(root)}. Prep: {a['difficulty']}.
+- Bookkeeping: {a['bookkeeping']}. Recommendations: {a['recommendations']}. Self-correct DM errors: {a['self_correct']}.
+- Crits: {a['crits']}. Retcons: {a['retcons']}. Twists: {a['twists']}.
+{touch_line}
+How this player plays (for the tester): walks in and swings when a fight starts, asks "can I...?" questions before
+committing, skips bookkeeping, and expects one message per turn ending in the status block.
+"""
+    atomic_write_text(paths(root)["builder"] / "style_profile.md", md)
+    readback = ("Here's how I understood your style. Fix anything.\n"
+                f"Tone {a['tone']}, {a['lethality']}, fights {(_tier(root).split(' (')[0])}, {_ratio_label(a['story_fight_ratio'])}; enemies: {a['enemies']}; "
+                f"hard lines: {a['hard_lines']}; party: {party_s}; length: {a['length']}; "
+                f"setting type: {a['setting_type']}; start level {lvl}.") + (f" Touchstones: {notes}." if notes else "")
+    return md, readback
+
+
+def _ratio_label(v):
+    """0.2.7 (playtest m10/B11): read-backs say 'even split', never the raw answer code '2'."""
+    from plan_cards import ratio_bucket
+    return {"story-heavy": "story-heavy", "balanced": "even split", "fight-heavy": "fight-heavy"}.get(ratio_bucket(v), str(v))
+
+
+# Published-work touchstones (genre labels + a short "what to take" hint). Used only to notice
+# mixed-genre or setting-conflicting references and to draft one clarifying question.
+TOUCHSTONES = [
+    {"names": ["the expanse", "expanse"], "label": "The Expanse", "genre": "sci-fi", "take": "the grit"},
+    {"names": ["game of thrones", "a song of ice and fire", "asoiaf"], "label": "Game of Thrones", "genre": "medieval", "take": "the politics"},
+    {"names": ["the lord of the rings", "lord of the rings", "lotr"], "label": "The Lord of the Rings", "genre": "medieval", "take": "the fellowship and the long road"},
+    {"names": ["the hobbit"], "label": "The Hobbit", "genre": "medieval", "take": "the cozy road and the dragon"},
+    {"names": ["a wizard of earthsea", "earthsea"], "label": "Earthsea", "genre": "fantasy", "take": "the quiet magic"},
+    {"names": ["spelljammer"], "label": "Spelljammer", "genre": "sci-fantasy", "take": "the ships among the stars"},
+    {"names": ["eberron"], "label": "Eberron", "genre": "sci-fantasy", "take": "the magitech"},
+    {"names": ["the witcher"], "label": "The Witcher", "genre": "medieval", "take": "the monster-hunting grit"},
+    {"names": ["dune"], "label": "Dune", "genre": "sci-fi", "take": "the politics and the desert"},
+    {"names": ["star wars"], "label": "Star Wars", "genre": "sci-fantasy", "take": "the space-opera sweep"},
+    {"names": ["dark souls"], "label": "Dark Souls", "genre": "medieval", "take": "the ruined-world tone"},
+    {"names": ["elden ring"], "label": "Elden Ring", "genre": "medieval", "take": "the ruined-world tone"},
+    {"names": ["firefly", "serenity"], "label": "Firefly", "genre": "sci-fi", "take": "the frontier caravan grit"},  # 0.2.8 m11
+    {"names": ["blade runner"], "label": "Blade Runner", "genre": "sci-fi", "take": "the rain-soaked mood"},
+    # 0.2.7 (playtest brutal B11 / normal m11)
+    {"names": ["the black company", "black company"], "label": "The Black Company", "genre": "medieval", "take": "the grim mercenary company"},
+    {"names": ["mad max", "fury road"], "label": "Mad Max", "genre": "post-apocalyptic", "take": "the desperate, relentless road war"},
+    {"names": ["pirates of the caribbean"], "label": "Pirates of the Caribbean", "genre": "early-modern", "take": "the swashbuckling and the cursed treasure"},
+    {"names": ["conan"], "label": "Conan", "genre": "medieval", "take": "the sword-and-sorcery brawn"},
+    {"names": ["berserk"], "label": "Berserk", "genre": "medieval", "take": "the dark, brutal tone"},
+]
+TOUCHSTONE_CUE = re.compile(r"(?:\blike|\bsuch as|\bas in|\binspired by|\bthink|\bvibes? of|\bin the style of)\s+([^.;:!?]+)", re.I)
+GENRE_KEYWORDS = {
+    "sci-fi": ["sci-fi", "scifi", "science fiction", "spaceship", "starship", "space opera", "cyberpunk"],
+    "sci-fantasy": ["sci-fantasy", "spelljammer", "magitech", "science fantasy"],
+    "medieval": ["medieval", "middle ages", "knights", "castle"],
+    "fantasy": ["high fantasy", "epic fantasy"],
+    "early-modern": ["pirate", "musket", "flintlock", "age of sail"],
+    "post-apocalyptic": ["post-apocalyptic", "wasteland"],
+}
+SETTING_GENRE = {
+    "classic medieval fantasy": "medieval",
+    "low-magic and gritty": "medieval",
+    "high fantasy": "fantasy",
+    "sci-fantasy": "sci-fantasy",
+    "custom": "custom",
+}
+
+
+def _norm(s):
+    return " ".join((s or "").lower().replace("’", "'").split())
+
+
+def setting_genre(setting_type):
+    s = _norm(setting_type)
+    for k, g in SETTING_GENRE.items():
+        if s == k or s.startswith(k):
+            return g
+    if s.startswith("sci-fantasy") or "spelljammer" in s or "magitech" in s:
+        return "sci-fantasy"
+    if "low-magic" in s or "gritty" in s:
+        return "medieval"
+    if "high fantasy" in s:
+        return "fantasy"
+    if s in ("fantasy", "classic fantasy", "medieval fantasy"):
+        return "medieval"
+    return "custom"
+
+
+def setting_world_phrase(setting_type):
+    g = setting_genre(setting_type)
+    return {
+        "medieval": "medieval",
+        "fantasy": "high-fantasy",
+        "sci-fantasy": "sci-fantasy (5e-compatible)",
+        "sci-fi": "sci-fi",
+        "custom": "the world you described",
+    }.get(g, g or "fantasy")
+
+
+def detect_touchstones(text):
+    """Return [{'name', 'genre', 'take'}, ...] for works or genre cues found in free text."""
+    blob = _norm(text)
+    if not blob:
+        return []
+    found, seen = [], set()
+    for w in TOUCHSTONES:
+        if any(n in blob for n in w["names"]):
+            key = w["names"][0]
+            if key not in seen:
+                seen.add(key)
+                # display name: first catalog name, title-cased modestly
+                found.append({"name": w["label"], "genre": w["genre"], "take": w["take"]})
+    for genre, keys in GENRE_KEYWORDS.items():
+        if any(k in blob for k in keys) and genre not in {f["genre"] for f in found}:
+            found.append({"name": None, "genre": genre, "take": f"the {genre} feel"})
+    return found
+
+
+def unknown_touchstones(text):
+    """0.2.7 (playtest brutal B11): titles named after 'like' / 'such as' that the catalog does not know."""
+    known = [n for w in TOUCHSTONES for n in w["names"]]
+    out = []
+    for m in TOUCHSTONE_CUE.finditer(text or ""):
+        for part in re.split(r",|\band\b|\bor\b|/|&", m.group(1)):
+            p_ = part.strip(" '\"")
+            if not p_ or not re.match(r"^(?:the |a )?[A-Z0-9]", p_, re.I) or not any(ch.isupper() for ch in p_):
+                continue
+            if any(k in _norm(p_) for k in known) or _norm(p_) in GENRE_KEYWORDS:
+                continue
+            out.append(p_)
+    return out
+
+
+def reconcile(setting_type, tone="", refs=""):
+    """If named examples span genres, or conflict with the chosen setting/tone, return a follow-up.
+
+    Return dict: needed (bool), question (str or ""), reason, works.
+    """
+    works = detect_touchstones(" ".join([tone or "", refs or "", setting_type or ""]))
+    genres = []
+    for w in works:
+        if w["genre"] not in genres:
+            genres.append(w["genre"])
+    chosen = setting_genre(setting_type)
+    mixed = len(genres) >= 2
+    mismatch = bool(genres) and chosen not in ("custom",) and any(g != chosen for g in genres)
+    # sci-fi vs medieval is the main clash; high-fantasy vs medieval is mild and not a conflict
+    mild = {"medieval", "fantasy"}
+    if mismatch and not mixed and set(genres) <= mild and chosen in mild:
+        mismatch = False
+    if mixed and set(genres) <= mild and chosen in mild | {"custom"}:
+        mixed = False
+    unknown = unknown_touchstones(" ".join([tone or "", refs or ""]))
+    needed = mixed or mismatch
+    question = ""
+    if unknown and not needed:
+        return {"needed": True, "question": (f"I don't know {', '.join(unknown)} well enough to copy its feel. In one line: what do you want "
+                                             f"from {'it' if len(unknown) == 1 else 'them'} (tone, kind of world, pacing)?"),
+                "reason": "unknown touchstone(s): " + ", ".join(unknown), "works": works, "setting_genre": chosen, "unknown": unknown}
+    if needed:
+        named = [w for w in works if w["name"]]
+        world = setting_world_phrase(setting_type)
+        if len(named) >= 2:
+            a, b = named[0], named[1]
+            question = (f"Your examples span different kinds of world. Do you want {a['take']} from {a['name']} "
+                        f"and {b['take']} from {b['name']}, in a {world} world?")
+        elif named:
+            w = named[0]
+            question = (f"Your example leans {w['genre']}, but you picked {setting_type or 'classic medieval fantasy'}. "
+                        f"Should the world stay {world}, and we take {w['take']} from {w['name']}?")
+        else:
+            question = (f"Your references pull toward {' and '.join(genres)}, but you picked "
+                        f"{setting_type or 'classic medieval fantasy'}. Should the world stay {world}, "
+                        f"and which parts of those examples should I keep?")
+    reason = ""
+    if mixed:
+        reason = "examples span " + " and ".join(genres)
+    elif mismatch:
+        reason = f"examples lean {genres[0]}, setting is {chosen}"
+    return {"needed": needed, "question": question, "reason": reason, "works": works, "setting_genre": chosen}
+
+
+def refs_from_interview(iv):
+    a = {k: (v or {}).get("value") or "" for k, v in (iv.get("answers") or {}).items()}
+    return a.get("setting_type") or "", a.get("tone") or "", " ".join(str(a.get(k) or "") for k in ("tone", "setting_type", "setting"))
+
+
+def record_touchstones(root, notes):
+    p = paths(root)["builder"] / "interview.json"
+    iv = read_json(p)
+    if iv is None:
+        raise SystemExit("ERROR: no interview.json; record the interview first")
+    iv["touchstone_notes"] = {"value": notes, "source": "player"}
+    atomic_write_json(p, iv)
+    return iv
+
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--root"); ap.add_argument("--bank")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("path-question")
+    q = sub.add_parser("questions"); q.add_argument("--path", required=True); q.add_argument("--with-optional", action="store_true")
+    r = sub.add_parser("record"); r.add_argument("--path", required=True); r.add_argument("--answers", required=True)
+    r.add_argument("--with-optional", action="store_true"); r.add_argument("--carried-ok", action="store_true")
+    pf = sub.add_parser("prefill"); pf.add_argument("--path", default="standard", choices=["standard", "custom"])
+    sub.add_parser("style-profile")
+    sub.add_parser("start-level")
+    ssl = sub.add_parser("set-start-level"); ssl.add_argument("--level", type=int, required=True)
+    ssl.add_argument("--answer", default="", help="the player's own words, kept on interview.json")
+    rec = sub.add_parser("reconcile")
+    rec.add_argument("--setting-type"); rec.add_argument("--tone"); rec.add_argument("--refs", default="")
+    tn = sub.add_parser("record-touchstones"); tn.add_argument("--notes", required=True)
+    a = ap.parse_args(argv)
+    b = bank(a.bank)
     root = campaign_root(a.root)
-    if a.cmd == "package-build":
-        m = package_build(root, a.kind, a.title)
-        print(f"package built: {len(m['files'])} files, name {m['bot_name'] or 'default until the title is settled'}"); return 0
-    if a.cmd == "package-check":
-        res = package_check(root)
-        for r in res:
-            print(("PASS " if r["ok"] else "FAIL ") + r["check"] + (f" ({r['detail']})" if r["detail"] else ""))
-        n_bad = sum(1 for r in res if not r["ok"])
-        print("package complete" if not n_bad else f"{n_bad} check(s) failed")
-        return 1 if n_bad else 0
-    if a.cmd == "request-bot":
-        msg, hf = request_bot(root); print(msg); return 0
-    if a.cmd == "bot-result":
-        if a.ok == a.failed:
-            raise SystemExit("ERROR: pass exactly one of --ok or --failed")
-        what, hf, line = bot_result(root, a.ok, a.bot_id, a.reason)
-        print(what)
-        if line: print("TELL THE PLAYER: " + line)
-        if hf["state"] == "HANDED_OFF": print("OLD BUILDER: stop acting on this campaign now.")
-        if what == "retry once": print(f"RETRY ONCE: run request-bot again (attempt {hf['attempts'] + 1} of 2)")
+    if a.cmd == "path-question":
+        print(b["path_question"]); return 0
+    if a.cmd == "questions":
+        qs = selected(b, a.path, a.with_optional)
+        for i, bt in enumerate(batches(qs, b["batch_size"]), 1):
+            print(f"--- batch {i} ---")
+            for q_ in bt:
+                print(f"[{q_['id']}] {q_['text']}")
+        print(f"({len(qs)} questions; everything else uses its stated default)")
         return 0
-    if a.cmd == "handoff-builder":
-        chk = check(root, ["party"], a.chat_messages, None, "mid-campaign")
-        man = package_build(root, "handoff")
-        print(f"decision: {chk['decision']}. TELL THE PLAYER: {chk['line']}")
-        if chk["decision"] == "new_builder":
-            res = package_check(root)
-            bad = [r for r in res if not r["ok"]]
-            if bad:
-                print("package not complete, so I keep running it myself: " + "; ".join(f"{r['check']} ({r['detail']})" for r in bad)); return 2
-            msg, _ = request_bot(root); print(msg)
+    if a.cmd == "record":
+        out = record(root, a.path, json.loads(Path(a.answers).read_text(encoding="utf-8")), b, a.with_optional, a.carried_ok)
+        print(f"interview recorded: path={out['path']} asked={out['asked_count']} answered={out['answered_count']}"); return 0
+    if a.cmd == "prefill":
+        pre = read_json(paths(root)["builder"] / "carry" / "prefill.json")
+        if not pre:
+            print("nothing carried: ask the full interview"); return 0
+        qs = {q["id"]: q for q in selected(b, a.path)}
+        print(f"Carried from an earlier campaign ({', '.join(pre['carried'])}). Show these to the player; they may change any of them:")
+        for k, v in pre["answers"].items():
+            if k in qs:
+                print(f"- {k}: {v['value']}   [{v.get('from', '')}]")
+        left = [k for k in qs if k not in pre["answers"] and qs[k]["default"] is None]
+        print(f"Still to ask ({len(qs) - sum(1 for k in pre['answers'] if k in qs)} of {len(qs)}): " + ", ".join(k for k in qs if k not in pre["answers"]))
         return 0
-    if a.cmd == "status":
-        print(json.dumps(read_json(hf_path(root), {"state": "none"}), indent=2)); return 0
+    if a.cmd == "set-start-level":  # for an interview recorded before the start-level question existed (or a changed mind)
+        n = parse_start_level(a.level)
+        iv = read_json(paths(root)["builder"] / "interview.json")
+        if iv is None:
+            raise SystemExit("ERROR: no interview.json")
+        iv["answers"]["start_level"] = {"value": a.answer or f"level {n} start", "source": "player"}
+        atomic_write_json(paths(root)["builder"] / "interview.json", iv)
+        s = read_json(Path(root) / "settings.json", {}) or {}
+        s["start_level"] = n
+        atomic_write_json(Path(root) / "settings.json", s)
+        print(f"start level set to {n}"); return 0
+    if a.cmd == "start-level":
+        iv = read_json(paths(campaign_root(a.root))["builder"] / "interview.json")
+        if iv is None or "start_level" not in iv["answers"]:
+            raise SystemExit("ERROR: no start_level answer on interview.json (older interview): ask the one question and record it")
+        print(parse_start_level(iv["answers"]["start_level"]["value"])); return 0
+    if a.cmd == "style-profile":
+        _, rb = style_profile(root); print(rb); return 0
+    if a.cmd == "reconcile":
+        st, tone, refs = a.setting_type, a.tone, a.refs
+        if a.setting_type is None and a.tone is None:
+            iv = read_json(paths(root)["builder"] / "interview.json")
+            if iv is None:
+                raise SystemExit("ERROR: no interview.json; pass --setting-type and --tone, or record first")
+            st, tone, refs = refs_from_interview(iv)
+            if a.refs:
+                refs = a.refs
+        print(json.dumps(reconcile(st or "", tone or "", refs or ""), indent=2, ensure_ascii=False)); return 0
+    if a.cmd == "record-touchstones":
+        record_touchstones(root, a.notes)
+        print("touchstone notes recorded"); return 0
 
 
 if __name__ == "__main__":

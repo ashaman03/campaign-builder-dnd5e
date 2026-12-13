@@ -76,6 +76,26 @@ def prepare(root, card):
     return d, created, f"folder ready: {d} (no bot yet, nothing journaled)"
 
 
+def _seed_threads(root, card):
+    """0.2.8 m14: the card's 'Thread T-NN (main|side): "text"' seeds become open threads when the DM starts (never twice)."""
+    import re as _re
+    c = paths(root)["cards"] / f"card_{card}.md"
+    st = read_json(paths(root)["state"], None)
+    if not c.exists() or not st:
+        return []
+    have = {t["id"] for t in st.get("open_threads", [])}
+    have_text = {t["text"].strip().lower() for t in st.get("open_threads", [])}  # 0.2.12 (N-R4-7): never the same thread twice
+    added = []
+    for tid, typ, text in _re.findall(r"Thread (T-\d+) \((main|side)\):\s*\"?([^\"\n]+)\"?", c.read_text(encoding="utf-8")):
+        if tid in have or text.strip().lower() in have_text:
+            continue
+        r = subprocess.run([sys.executable, str(Path(__file__).with_name("campaign.py")), "--root", str(root), "thread-add", tid, text.strip(),
+                            "--type", typ], capture_output=True, text=True)
+        if r.returncode == 0:
+            added.append(tid)
+    return added
+
+
 def confirm_created(root, card, bot_id):
     if not (bot_id or "").strip():
         raise SystemExit("ERROR: --bot-id is required: confirm only after the bot really exists")
@@ -89,12 +109,15 @@ def confirm_created(root, card, bot_id):
     j = last(lc)
     if j is None or j["card"] != card or j["step"] not in ("QA_PASSED", "SPAWNING"):
         raise SystemExit(f"ERROR: card {card} is not ready to confirm (last step: {j and j['step']} card {j and j['card']})")
+    if (P["handoffs"] / f"handoff_{card}.done").exists():  # 0.2.7 (playtest easy B12): never after the card was already handed off
+        raise SystemExit(f"ERROR: card {card} already has a handoff; confirm-created comes before play, never after (it would reset the card notes)")
     d = P["dm"] / f"dm{card}"
     if not (d / "startup.md").exists() or kit_verify(d / "kit"):
         raise SystemExit(f"ERROR: dm/dm{card} is not prepared (startup.md or kit missing/damaged); run `spawn_dm.py prepare` first")
     if j["step"] == "QA_PASSED":
         add_step(root, "SPAWNING", card)
     add_step(root, "DM_ACTIVE", card, bot=bot_id, confirmed=True)
+    _seed_threads(root, card)  # 0.2.8 m14
     subprocess.run([sys.executable, str(Path(__file__).with_name("campaign.py")), "--root", str(root), "notes-reset"],
                    check=True, capture_output=True)
     return "confirmed", _start_line(load(root), card, P)
@@ -117,7 +140,12 @@ def main(argv=None):
         print(f"{created}: {d}")
         print(msg)
         if created != "exists":
-            print(f"BOT REQUEST: create one DM bot named 'DM {a.card}' whose instructions are {d / 'startup.md'}; "
+            try:  # 0.2.7 (playtest m13): the name CB-BUILDER-SPAWN-DM gives, "DM NN: <card title>"
+                from plan_cards import front_matter as _fm
+                _title = (_fm((paths(root)["cards"] / f"card_{a.card}.md").read_text(encoding="utf-8")) or {}).get("title", "")
+            except Exception:
+                _title = ""
+            print(f"BOT REQUEST: create one DM bot named 'DM {a.card}{': ' + _title if _title else ''}' whose instructions are {d / 'startup.md'}; "
                   f"then run: spawn_dm.py --root {root} confirm-created --card {a.card} --bot-id <id>")
         return 0
     status, start = confirm_created(root, a.card, a.bot_id)

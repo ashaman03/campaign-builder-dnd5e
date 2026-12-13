@@ -174,7 +174,7 @@ class KitTests(unittest.TestCase):
         total = sum((BASE / i["path"]).stat().st_size for i in m["items"] if i["audience"] == "dm-all")
         self.assertLess(total, 16000)
         od = {i["id"] for i in m["items"] if i["audience"] == "dm-ondemand"}
-        self.assertEqual(od, {"CB-DM-COMBAT-MODE", "CB-DM-CAMPAIGN-END", "CB-DM-LORE-LOOKUP", "CB-DM-HANDOFF", "CB-DM-DOWNTIME-AND-ECONOMY", "CB-DM-RULINGS-LOG"})
+        self.assertEqual(od, {"CB-DM-COMBAT-MODE", "CB-DM-CAMPAIGN-END", "CB-DM-LORE-LOOKUP", "CB-DM-HANDOFF", "CB-DM-DOWNTIME-AND-ECONOMY", "CB-DM-RULINGS-LOG", "CB-DM-BOSS-STAGES", "CB-DM-LEVEL-UP", "CB-DM-DEATH-AND-RETCON"})
 
 
 if __name__ == "__main__":

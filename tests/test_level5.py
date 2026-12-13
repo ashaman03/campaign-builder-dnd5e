@@ -283,8 +283,11 @@ class RescaleTests(unittest.TestCase):
         boss = {"monsters": [{"name": "Shambling Mound", "cr": "5", "count": 1}, {"name": "Awakened Tree", "cr": "2", "count": 2}],
                 "difficulty": "deadly", "boss": True}
         self.assertEqual(rescale.rescale_fight(boss, 5, 5, 4)[0], boss)
+        # 0.2.7: Ogre is now in the family data, so this rescales (counts only); a fight invalid at its own level is still a design call
+        nf, _ = rescale.rescale_fight({"monsters": [{"name": "Ogre", "cr": "2", "count": 2}], "difficulty": "hard"}, 3, 5, 4)
+        self.assertEqual(plan_cards.fight_budget(nf, 5, 4)["band"], "hard")
         with self.assertRaises(ValueError):
-            rescale.rescale_fight({"monsters": [{"name": "Ogre", "cr": "2", "count": 2}], "difficulty": "hard"}, 3, 5, 4)
+            rescale.rescale_fight({"monsters": [{"name": "Ogre", "cr": "2", "count": 8}], "difficulty": "hard"}, 3, 5, 4)
 
     def test_apply_on_a_campaign_archives_rewrites_and_validates(self):
         with TempRoot() as root:

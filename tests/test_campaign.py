@@ -39,7 +39,7 @@ class CampaignTests(unittest.TestCase):
             self.assertNotEqual(run("campaign.py", "clock", "-1", root=root, check=False).returncode, 0)
             run("campaign.py", "travel-start", "Thistle Hollow", "--hours", "5", "--mode", "foot", root=root)
             run("campaign.py", "travel-progress", "2", root=root)
-            self.assertIn("(heading: Thistle Hollow, 3 h on foot)", run("campaign.py", "status", root=root).stdout)
+            self.assertIn("on the road Marlow Crossing -> Thistle Hollow (3 h to go on foot)", run("campaign.py", "status", root=root).stdout)
             run("campaign.py", "travel-progress", "3", root=root)
             self.assertIn("· Thistle Hollow", run("campaign.py", "status", root=root).stdout)
 

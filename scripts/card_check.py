@@ -123,11 +123,21 @@ def integrity(root, card):
                         probs.append(f"registry: {n['id']} {f} is {n.get(f)!r} in the shared registry but {c.get(f)!r} in the canon")
                 if c.get("alive") is False and n.get("alive") is True:
                     probs.append(f"registry: {n['id']} is dead in the canon but alive in the shared registry")
+    # 0.2.7 (playtest easy B2): one person, one id: no two registry entries share a name
+    seen_n = {}
+    for n in (read_json(P["npc_shared"], {"npcs": []}) or {"npcs": []})["npcs"]:
+        k = n.get("name", "").strip().lower()
+        if k in seen_n:
+            probs.append(f"registry: {n.get('name')} is registered twice ({seen_n[k]} and {n.get('id')}); keep the canon id")
+        seen_n[k] = n.get("id")
+    from plan_cards import level_problems  # noqa
+    probs += ["level: " + x for x in level_problems(root, card)]
     c, s = card_paths(root, card)
     card_text = c.read_text(encoding="utf-8")
     sealed_text = s.read_text(encoding="utf-8") if s.exists() else ""
     canon_reg = read_json(P["canon"] / "npc_registry.json", {"npcs": []})
-    errs = validate_card(card_text, sealed_text, canon_reg, party_size(root))
+    from plan_cards import budget_size  # noqa
+    errs = validate_card(card_text, sealed_text, canon_reg, budget_size(root))  # 0.2.10 M2
     probs += [e for e in errs if e.startswith(INTEGRITY_PREFIXES)]
     # spoiler guard: the player-safe text must not repeat sealed text
     sh = set()
@@ -183,7 +193,72 @@ def quick(root, card):
     for h, body in sealed_sections(sealed).items():
         if h.startswith("FIGHT_") and fire and re.search(r"burn easily|flammable|vulnerab\w* to fire|fire[- ]vulnerab", body, re.I):
             warns.append(f"{h}: foes burn or are fire-vulnerable and the party has fire spells; the fight may be trivial (tune it or add a counter)")
+    probs += count_problems(text, sealed)
+    from plan_cards import undersized_warning  # noqa
+    uw_ = undersized_warning(root)  # 0.2.10 M2 (the owner): a warning, never a refusal
+    if uw_:
+        warns.append(uw_)
+    import srd_data as D_  # 0.2.8 m39: an undead boss says whether it can be turned
+    for h, body in sealed_sections(sealed).items():
+        m_ = re.search(r"^fight: (\{.*\})\s*$", body, re.M)
+        if not (h.startswith("FIGHT_") and m_):
+            continue
+        f_ = json.loads(m_.group(1))
+        if not (f_.get("boss") or f_.get("set_piece")):
+            continue
+        names = {x["name"] for x in f_.get("monsters", [])} | {x["name"] for s_ in f_.get("stages") or [] for x in s_.get("monsters", [])}
+        if any((D_.MONSTERS.get(n) or {}).get("family") == "undead" for n in names) and not re.search(r"^Turning:\s*(yes|no)\b", body, re.M | re.I):
+            probs.append(f"{h}: undead in a boss fight; add a 'Turning: yes/no (WIS save +N)' line so the DM knows if Turn Undead works")
     return probs, warns
+
+
+NUMW = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+        "a pair of": 2, "a dozen": 12}
+
+
+COUNT_STOP = {"the", "a", "an", "of", "to", "and", "or", "spots", "spot", "sees", "see", "finds", "find", "hears", "hear", "notices",
+              "notice", "reveals", "reveal", "beats", "beat", "against", "vs", "versus", "check", "save", "saves", "with", "for", "from", "at"}
+
+
+def count_problems(card_text, sealed_text):
+    """0.2.8 m9: a count the player-safe card text states for a fight creature matches the fight line (whole fight or stage 1)."""
+    from plan_cards import sealed_sections  # noqa
+    out = []
+    safe = "\n".join(l for l in card_text.splitlines() if "GM-only:" not in l)
+    for h, body in sealed_sections(sealed_text).items():
+        m_ = re.search(r"^fight: (\{.*\})\s*$", body, re.M)
+        if not (h.startswith("FIGHT_") and m_):
+            continue
+        f_ = json.loads(m_.group(1))
+        groups = [f_.get("monsters", [])] + [s_.get("monsters", []) for s_ in f_.get("stages") or []]
+        totals = {}
+        for x in f_.get("monsters", []):
+            totals[x["name"]] = totals.get(x["name"], 0) + x.get("count", 1)
+        for name, n in totals.items():
+            base = name.split()[-1]
+            plural = re.escape(base) + "s?" + (f"|{re.escape(base[:-1])}ves" if base.lower().endswith("f") else "")
+            rx = rf"\b(\d+|a dozen|a pair of|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:[a-z-]+\s+){{0,2}}(?:{plural})\b"
+            for mm in re.finditer(rx, safe, re.I):
+                # 0.2.9 (normal N1): "DC 13 Perception spots the goblin" is a check, not 13 goblins; words between the number and the
+                # creature must be describing words, not a verb or "the"
+                pre = safe[max(0, mm.start() - 12):mm.start()]
+                if re.search(r"\b(DC|AC|HP|CR|level|lvl|\+|-)\s*$", pre, re.I):
+                    continue
+                between = mm.group(0).split()[1:-1] if mm.group(1).isdigit() or mm.group(1).lower() not in ("a dozen", "a pair of") else []
+                if any(w.lower() in COUNT_STOP or w[0].isupper() for w in between):
+                    continue
+                said = int(mm.group(1)) if mm.group(1).isdigit() else NUMW[mm.group(1).lower()]
+                ok_counts = {n} | {sum(x.get("count", 1) for x in g if x["name"] == name) for g in groups}
+                if said in ok_counts or said <= 1:
+                    continue
+                # 0.2.9 (easy m9): "two kobold guards ... and two slingers" adds up within the sentence
+                sent = next((x for x in re.split(r"(?<=[.!?\n])\s*", safe) if mm.group(0) in x), "")
+                nums = [int(x) if x.isdigit() else NUMW[x.lower()] for x in re.findall(
+                    r"(?<!DC )(?<!AC )\b(\d+|two|three|four|five|six|seven|eight|nine|ten)\s+(?=[a-z])", sent, re.I)]
+                if sum(nums) in ok_counts or any(x in ok_counts for x in nums if x != said):
+                    continue  # the sub-groups add up, or the same sentence already states the right total
+                out.append(f"{h}: the card says '{mm.group(0)}' but the fight line has {n} {name} (fix the card text or the fight line)")
+    return sorted(set(out))
 
 
 def run_checks(root, card, only_integrity=False):
@@ -205,6 +280,9 @@ def effective_mode(root, left=None):
 
 def gate(root, card, left=None):
     from lifecycle import add_step, last, load
+    from plan_cards import card_paths as _cp
+    if not _cp(root, card)[0].exists():  # 0.2.12 (easy B6): a clean error, not a traceback
+        raise SystemExit(f"ERROR: card {card} is not installed (no cards/card_{card}.md); install it first: plan_cards.py install --src SRC --cards {card}")
     setting, eff, line = effective_mode(root, left)
     r = run_checks(root, card, only_integrity=(eff == "none"))
     r.update({"setting": setting, "mode": eff, "downgrade_line": line, "card": card})
@@ -216,6 +294,10 @@ def gate(root, card, left=None):
         return r
     lc = load(root)
     j = last(lc)
+    from lifecycle import qa_fails, MAX_QA_LOOPS  # noqa
+    if ok and j and j["card"] == card and j["step"] == "QA_FAILED" and qa_fails(lc, card) < MAX_QA_LOOPS:
+        add_step(root, "QA", card)  # 0.2.7 (playtest easy B4 / brutal B8): a fixed card re-runs QA straight from QA_FAILED
+        j = last(load(root))
     if ok:
         if j and j["card"] == card and j["step"] in ("PLANNED", "REVISED"):
             add_step(root, "QA", card)
@@ -226,8 +308,12 @@ def gate(root, card, left=None):
         if j and j["card"] == card and j["step"] == "QA_PASSED":
             r["next"] = f"QA_PASSED journaled for card {card} ({'integrity checks only' if eff == 'none' else eff + ' check'}). spawn_dm.py prepare --card {card}"
         else:
-            r["next"] = (f"checks passed but nothing was journaled: card {card} is not at PLANNED or REVISED "
-                         f"(journal says {j['step'] if j else 'empty'}); step it there first, then gate again")
+            how = (f"QA failed {MAX_QA_LOOPS} times: the owner must approve another loop: "
+                   f"lifecycle.py rollback --to QA --card {card} --reason \"<fixes>\" --extra-loop \"<who, when>\", then gate again"
+                   if j and j["step"] == "QA_FAILED" else
+                   f"step it there first (from VALIDATED or EXTENDED: step REVISING --card {card}, then step REVISED --card {card}), then gate again")
+            r["next"] = (f"checks passed but nothing was journaled: card {card} is not at PLANNED, REVISED or QA_FAILED "
+                         f"(journal says {j['step'] if j else 'empty'}); " + how)
             r["journaled"] = False
     else:
         if j and j["card"] == card and j["step"] in ("PLANNED", "REVISED"):
@@ -235,7 +321,8 @@ def gate(root, card, left=None):
         j = last(load(root))
         if j and j["card"] == card and j["step"] == "QA":
             add_step(root, "QA_FAILED", card, reason="card check failed: " + "; ".join((r["integrity_problems"] + r["quick_problems"])[:3])[:300])
-        r["next"] = "fix the problems, then gate again"
+        r["next"] = (f"fix the problems in the card (or sealed block), then run gate again: from QA_FAILED it re-runs QA by itself "
+                     f"(no step needed; at most {MAX_QA_LOOPS} failed loops before the owner must approve more)")
     return r
 
 

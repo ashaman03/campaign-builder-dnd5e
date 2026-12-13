@@ -24,7 +24,7 @@ class ManifestTests(unittest.TestCase):
             aud.setdefault(it["audience"], []).append(it)
             self.assertTrue(Path(BASE / it["path"]).is_file())
             self.assertTrue(it["purpose"] and "\n" not in it["purpose"])
-        self.assertEqual({k: len(v) for k, v in aud.items()}, {"builder": 12, "dm-all": 14, "dm-ondemand": 6})
+        self.assertEqual({k: len(v) for k, v in aud.items()}, {"builder": 12, "dm-all": 14, "dm-ondemand": 9})
         self.assertTrue(all(i["id"].startswith("CB-BUILDER-") for i in aud["builder"]))
         self.assertTrue(all(i["id"].startswith("CB-DM-") for i in aud["dm-all"]))
         core = BASE / "supplies/dm-all/CB-DM-CORE.md"
@@ -89,12 +89,12 @@ class PinKitTests(unittest.TestCase):
             self.sup(root, "kit", "--card", "01", "--dest", root / "dm" / "dm01" / "kit")
             kit = root / "dm" / "dm01" / "kit"
             names = sorted(p.name for p in kit.iterdir())
-            self.assertEqual(len([n for n in names if n.startswith("CB-DM-")]), 20)  # 17 dm-all + 3 on-demand (0.2.5)
+            self.assertEqual(len([n for n in names if n.startswith("CB-DM-")]), 23)  # + 3 on-demand in 0.2.7
             self.assertFalse(any(n.startswith("CB-BUILDER") for n in names))
             self.assertIn("KIT.md", names)
             index = (kit / "KIT.md").read_text().splitlines()
             self.assertIn("CB-DM-CORE.md", index[4])  # CORE listed first
-            self.assertIn("OK 20", run("supplies.py", "kit-verify", "--dest", kit).stdout.replace("KIT ", ""))
+            self.assertIn("OK 23", run("supplies.py", "kit-verify", "--dest", kit).stdout.replace("KIT ", ""))
             # editing the home after pinning does not change what a later DM gets
             f = self.home / "supplies/dm-all/CB-DM-CORE.md"
             f.write_text(f.read_text() + "- changed later\n")
@@ -122,7 +122,7 @@ class PinKitTests(unittest.TestCase):
             init_party(root)
             run("lifecycle.py", "init", "--campaign-id", "t", "--cards", "3", root=root)
             self.sup(root, "pin")
-            for card, expect in (("01", 20), ("02", 21), ("03", 20)):
+            for card, expect in (("01", 23), ("02", 24), ("03", 23)):
                 self.sup(root, "kit", "--card", card, "--dest", root / f"k{card}")
                 n = len(list((root / f"k{card}").glob("CB-DM-*.md")))
                 self.assertEqual(n, expect, card)

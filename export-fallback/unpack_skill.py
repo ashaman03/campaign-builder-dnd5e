@@ -12,16 +12,26 @@ import sys
 from pathlib import Path
 
 FENCE = "~" * 6  # built, not written literally, so this file can be packed inside the fence
-BLOCK = re.compile(r"<!-- FILE: (\S+) sha256=([0-9a-f]{64}) -->\n" + FENCE + r"[a-z]*\n(.*?)\n" + FENCE + r"\n", re.S)
+BLOCK = re.compile(r"<!-- FILE: (\S+) sha256=([0-9a-f]{64})(?: part=(\d+)/(\d+))? -->\n" + FENCE + r"[a-z]*\n(.*?)\n" + FENCE + r"\n", re.S)
 
 
 def unpack(texts, dest, force=False):
     dest = Path(dest).expanduser()
-    files = []
+    found = []
     for t in texts:
-        files += BLOCK.findall(t)
-    if not files:
+        found += BLOCK.findall(t)
+    if not found:
         raise SystemExit("ERROR: no FILE blocks found")
+    # a file too big for one part is stored as chunks (part=i/n); join them in order, then check the whole file's sha256
+    chunks = {}
+    for rel, sha, i, n, body in found:
+        chunks.setdefault((rel, sha), []).append((int(i or 1), int(n or 1), body + "\n"))
+    files = []
+    for (rel, sha), cs in chunks.items():
+        cs.sort()
+        if [c[0] for c in cs] != list(range(1, cs[0][1] + 1)) or any(c[1] != cs[0][1] for c in cs):
+            raise SystemExit(f"ERROR: {rel} is split into {cs[0][1]} chunks but the parts given do not hold exactly those")
+        files.append((rel, sha, "".join(c[2] for c in cs)[:-1]))
     for rel, sha, body in files:
         data = body + "\n"
         if hashlib.sha256(data.encode("utf-8")).hexdigest() != sha:

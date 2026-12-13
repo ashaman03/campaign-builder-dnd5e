@@ -1,8 +1,8 @@
 ---
 name: campaign-scripts-9
-description: Packed source of the Campaign Builder scripts, part 9 of 14. Use only on first run when the template import did not carry script files; the builder writes them to the box from here.
+description: Packed source of the Campaign Builder scripts, part 9 of 20. Use only on first run when the template import did not carry script files; the builder writes them to the box from here.
 ---
-# Campaign scripts, packed (Q2 fallback, part 9 of 14)
+# Campaign scripts, packed (Q2 fallback, part 9 of 20)
 
 Template-export fallback only. Use this ONLY if the template import did not bring the home's files (check:
 `ls $CB_HOME/scripts/campaign.py $CB_HOME/supplies/manifest.json`; `CB_HOME` defaults to `~/campaign-builder`). If the files
@@ -18,446 +18,13 @@ are there, do nothing. The normal install needs no skills at all.
 4. Run `python3 $CB_HOME/scripts/bootstrap.py check` (verifies scripts and supply sha256).
 5. Delete `$CB_HOME/skill_parts/` afterwards (it is a copy).
 
-<!-- FILE: scripts/plan_cards.py sha256=04a486b2a5c8324a539df77252d2038db3c0fb7e3139bced583f6a8f72952e90 -->
+<!-- FILE: scripts/lookup.py sha256=0a54bc482fc874ff5deeccc921227dddcee8eed32258071caab3d9edb40ad50c -->
 ~~~~~~python
 #!/usr/bin/env python3
-"""Builder: install a written plan and cards, validate card format and fight budgets, and do the
-mechanical part of revising card N+1 from handoff N (exact start place and clock, change note).
-Writing the story itself is the builder's own work; this script checks it.
+"""Returns ONE sealed section for the DM, and records that it was opened. The DM may only open headings
+its own card points to (`lookup gm HEADING` lines in dm/dmNN/card.md).
 
-  plan_cards.py install --source DIR [--level N] [--cards 01,02]
-        plan.md, cards/, sealed/, npc_registry.json, map_times.md. --level N: a card written for that start level, if the source has
-        one in DIR/levelN/ (for example DIR/level5/cards and DIR/level5/sealed), replaces the base card. --cards: install only these cards (plan.md is left alone);
-        what is replaced is archived first, never deleted.
-  plan_cards.py validate --card 01              format, size <= 6 KB, GM-only pointers, registry, fight budget
-  plan_cards.py revise --card 02 --handoff handoffs/handoff_01.json
-  plan_cards.py budget --card 02                prints the fight budget math
-  plan_cards.py tier-check                      (0.2.6) at least half of the regular fights sit in the difficulty tier's main band
-Difficulty (0.2.6): settings.json difficulty_tier (difficulty.py) sets which DMG band each fight may use; set pieces are marked
-"set_piece": true (or "boss": true) on the fight line. Every sealed fight lists "Clever-play levers:" and "Winnable path:".
-"""
-import argparse
-import json
-import re
-import shutil
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cb_common import atomic_write_json, atomic_write_text, campaign_root, ensure_layout, now_iso, paths, read_json  # noqa: E402
-
-MAX_CARD_BYTES = 6 * 1024
-FRONT = ["card_id", "title", "arc_role", "party_level", "status", "length_target_player_messages", "schema_version"]
-SECTIONS = ["Goal and end condition", "Start (player-safe)", "Party goal (player-safe)", "Scenes", "Fights", "People", "Clues and choices",
-            "Travel legs", "State seeds", "Rewards", "Do not invent", "Continuity", "Next card"]
-# DMG 2014 per-character XP thresholds (easy, medium, hard, deadly), levels 1-10
-THRESH = {1: (25, 50, 75, 100), 2: (50, 100, 150, 200), 3: (75, 150, 225, 400), 4: (125, 250, 375, 500),
-          5: (250, 500, 750, 1100), 6: (300, 600, 900, 1400), 7: (350, 750, 1100, 1700), 8: (450, 900, 1400, 2100),
-          9: (550, 1100, 1600, 2400), 10: (600, 1200, 1900, 2800)}
-CR_XP = {"0": 10, "1/8": 25, "1/4": 50, "1/2": 100, "1": 200, "2": 450, "3": 700, "4": 1100, "5": 1800, "6": 2300,
-         "7": 2900, "8": 3900, "9": 5000, "10": 5900}
-PRE_024_CAMPAIGNS = {"legacy-test-01"}  # pre-0.2.4 test campaign whose cards are kept as they are
-NOTES = []  # non-blocking notes from the last validate() call (0.2.4)
-DEADLY_CEILING = 1.3  # a Deadly set piece may go up to 30% over the Deadly threshold
-
-
-def multiplier(n):
-    return 1 if n == 1 else 1.5 if n == 2 else 2 if n <= 6 else 2.5 if n <= 10 else 3 if n <= 14 else 4
-
-
-def front_matter(text):
-    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
-    if not m:
-        return None
-    out = {}
-    for line in m.group(1).splitlines():
-        if ":" in line:
-            k, v = line.split(":", 1)
-            out[k.strip()] = v.strip().strip('"')
-    return out
-
-
-def sealed_sections(text):
-    return {m.group(1): m.group(2).strip() for m in re.finditer(r"^## ([A-Z0-9_]+)\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)}
-
-
-def fight_budget(fight, level, size):
-    e, m, h, d = (x * size for x in THRESH[level])
-    count = sum(x["count"] for x in fight["monsters"])
-    raw = sum(CR_XP[str(x["cr"])] * x["count"] for x in fight["monsters"])
-    adj = raw * multiplier(count)
-    band = "trivial" if adj < e else "easy" if adj < m else "medium" if adj < h else "hard" if adj < d else "deadly"
-    want = fight["difficulty"]
-    if want == "hard":
-        ok = h <= adj < d
-    elif want == "deadly":
-        ok = d <= adj <= d * DEADLY_CEILING
-    else:
-        ok = band == want
-    return {"raw_xp": raw, "monsters": count, "adjusted_xp": adj, "band": band, "wanted": want, "ok": ok,
-            "thresholds": {"easy": e, "medium": m, "hard": h, "deadly": d}}
-
-
-def validate_card(card_text, sealed_text, canon, party_size=4, tier=None):
-    errs = []
-    if len(card_text.encode("utf-8")) > MAX_CARD_BYTES:
-        errs.append(f"card is {len(card_text.encode())} bytes; hard cap is {MAX_CARD_BYTES}")
-    fm = front_matter(card_text)
-    if fm is None:
-        return ["missing front matter"]
-    for k in FRONT:
-        if k not in fm:
-            errs.append(f"front matter missing {k}")
-    for s in SECTIONS:
-        if not re.search(rf"^## {re.escape(s)}", card_text, re.M):
-            errs.append(f"missing section: {s}")
-    sealed = sealed_sections(sealed_text)
-    for line in card_text.splitlines():
-        if "GM-only:" in line and ("Reveal when:" not in line or "lookup gm" not in line):
-            errs.append(f"GM-only line without trigger or sealed pointer: {line.strip()[:80]}")
-    for h in re.findall(r"lookup gm ([A-Z0-9_]+)", card_text):
-        if h not in sealed:
-            errs.append(f"pointer to missing sealed heading {h}")
-    reg = {n["id"]: n for n in canon["npcs"]}
-    for m in re.finditer(r"(NPC-\d+) ([^(]+?) \((\w+/\w+)\)", card_text):
-        nid, name, pron = m.group(1), m.group(2).strip(), m.group(3)
-        if nid not in reg:
-            errs.append(f"{nid} not in the canon registry")
-        elif reg[nid]["name"] != name or reg[nid]["pronouns"] != pron:
-            errs.append(f"{nid} on card is '{name} ({pron})' but registry says '{reg[nid]['name']} ({reg[nid]['pronouns']})'")
-    level = int(fm.get("party_level", 0) or 0)
-    for h, body in sealed.items():
-        if h.startswith("FIGHT_"):
-            m = re.search(r"^fight: (\{.*\})\s*$", body, re.M)
-            if not m:
-                errs.append(f"{h}: no machine-readable fight line")
-                continue
-            fight = json.loads(m.group(1))
-            b = fight_budget(fight, level, party_size)
-            t_ = b["thresholds"]
-            if not b["ok"]:
-                if b["wanted"] == "deadly" and b["adjusted_xp"] > t_["deadly"] * DEADLY_CEILING:
-                    errs.append(f"{h}: adjusted XP {b['adjusted_xp']:g} is above the Deadly ceiling "
-                                f"({t_['deadly'] * DEADLY_CEILING:g} = 1.3 x Deadly {t_['deadly']}); too strong to stay winnable. Cut foes or stage them")
-                else:
-                    errs.append(f"{h}: adjusted XP {b['adjusted_xp']:g} is {b['band']}, card wants {b['wanted']} "
-                                f"(thresholds {b['thresholds']})")
-            if tier:
-                from difficulty import allowed, is_set_piece
-                ok_bands = allowed(tier, fight)
-                if b["band"] not in ok_bands:
-                    kind = "set piece" if is_set_piece(fight) else "regular fight"
-                    errs.append(f"{h}: {b['band']} ({b['adjusted_xp']:g} XP) does not fit difficulty '{tier}': a {kind} must be "
-                                f"{' or '.join(ok_bands)}")
-                for label, rx in (("Clever-play levers", r"^Clever-play levers[^:\n]*:\s*\S"), ("Winnable path", r"^Winnable path:\s*\S")):
-                    if not re.search(rx, body, re.M):
-                        errs.append(f"{h}: no '{label}:' line (0.2.6: every sealed fight lists its clever-play levers and a winnable path)")
-    return errs
-
-
-def card_paths(root, card):
-    P = paths(root)
-    return P["cards"] / f"card_{card}.md", P["sealed"] / f"card_{card}.md"
-
-
-def party_size(root):
-    st = read_json(paths(root)["state"], None)
-    return len(st["party"]) if st else 4
-
-
-# 0.2.4 (player request): fights per card scale from the interview's story_fight_ratio.
-RATIO_FIGHTS = {"story-heavy": (1, 1), "balanced": (1, 2), "fight-heavy": (2, 3)}
-
-
-def ratio_bucket(text):
-    """0.2.6: natural wording too ('story mode', 'half and half', 'lots of fights', 'combat heavy', '1|2|3'). None = unreadable."""
-    s = " ".join(str(text or "").lower().replace("’", "'").split())
-    if s in ("1", "2", "3"):
-        return {"1": "story-heavy", "2": "balanced", "3": "fight-heavy"}[s]
-    if s in RATIO_FIGHTS:
-        return s
-    # a negated fight word ("not too fight heavy", "no combat heavy") must not pick fight-heavy
-    s2 = re.sub(r"\b(not|no|never|without|less)\b(?: too| so| very)? (fight|combat|battle)[- ]?(heavy|focused)?", " ", s)
-    story_rx = r"story|narrative|roleplay|role-play|rp[- ]heavy|talk|mostly plot|plot[- ]heavy|few(?:er)? (?:fights|battles|combat)|light on (?:fights|combat)"
-    story = re.search(story_rx, s2)
-    fight = re.search(r"fight|combat|battle|action|smash|hack|kick in doors", re.sub(story_rx, " ", s2))
-    even = re.search(r"even|balance|half|50|mix|both|equal|split|some of each|middle", s2)
-    if even and not re.search(r"(fight|combat|battle|story)[- ]heavy|mostly|lots of", s2):
-        return "balanced"
-    if story and not fight:
-        return "story-heavy"
-    if fight and not story:
-        return "fight-heavy"
-    if story and fight:
-        return "balanced" if even else None
-    return None
-
-
-def campaign_ratio(root):
-    iv = read_json(paths(root)["builder"] / "interview.json", None)
-    if not iv:
-        return None
-    a = (iv.get("answers") or {}).get("story_fight_ratio")
-    if not a:
-        return None
-    b = ratio_bucket(a["value"])
-    if b is None:  # 0.2.6: never switch the check off silently; default visibly
-        NOTES.append(f"story_fight_ratio '{a['value']}' is not understood; checking fights per card as 'balanced' (1-2). "
-                     "Ask the player (1 story-heavy, 2 even split, 3 fight-heavy) and re-record")
-        return "balanced"
-    return b
-
-
-def fight_mix_problems(card_text, sealed_text, ratio, level, size):
-    """Number of fights on the card vs the ratio, and (2+ fights) not all at the top band."""
-    if ratio not in RATIO_FIGHTS:
-        return []
-    lo, hi = RATIO_FIGHTS[ratio]
-    fights = []
-    for h, body in sealed_sections(sealed_text).items():
-        if h.startswith("FIGHT_"):
-            m = re.search(r"^fight: (\{.*\})\s*$", body, re.M)
-            fights.append((h, json.loads(m.group(1)) if m else {}))
-    listed = len(set(re.findall(r"lookup gm (FIGHT_[A-Z0-9_]+)", card_text)))
-    n = max(len(fights), listed)
-    probs = []
-    want = f"{lo}" if lo == hi else f"{lo}-{hi}"
-    if not lo <= n <= hi:
-        probs.append(f"fights per card: {n} fight(s) on this card, but story_fight_ratio '{ratio}' wants {want}")
-    if n >= 2:
-        bands = []
-        for h, f in fights:
-            if f.get("monsters"):
-                bands.append(fight_budget(f, level, size)["band"])
-        if bands and all(b == "deadly" for b in bands):
-            probs.append("fights per card: every fight is Deadly; vary the bands (for example one Medium or Hard, one Deadly set piece)")
-    return probs
-
-
-def validate(root, card):
-    NOTES.clear()
-    c, s = card_paths(root, card)
-    canon = read_json(paths(root)["canon"] / "npc_registry.json", {"npcs": []})
-    sealed_text = s.read_text(encoding="utf-8") if s.exists() else ""
-    from difficulty import get_tier
-    errs = validate_card(c.read_text(encoding="utf-8"), sealed_text, canon, party_size(root), get_tier(root))
-    # Cards written before 0.2.4 have no Party goal section (the live legacy-test-01 cards, left as they are).
-    # For those, the Party goal requirement and the fights-per-card rule are reported as NOTEs, not PROBLEMS.
-    lc = read_json(paths(root)["lifecycle"], None) or {}
-    legacy = lc.get("campaign_id") in PRE_024_CAMPAIGNS or (front_matter(c.read_text(encoding="utf-8")) or {}).get("pre_024") == "true"
-    if legacy:
-        errs = [e for e in errs if e != "missing section: Party goal (player-safe)"]
-        NOTES.append("missing section: Party goal (player-safe) (card written before 0.2.4; the opening hook is not scored)")
-    ratio = campaign_ratio(root)
-    if ratio and legacy:
-        fm = front_matter(c.read_text(encoding="utf-8")) or {}
-        NOTES.extend(fight_mix_problems(c.read_text(encoding="utf-8"), sealed_text, ratio, int(fm.get("party_level", 1) or 1),
-                                        party_size(root)))
-        ratio = None
-    if ratio:
-        fm = front_matter(c.read_text(encoding="utf-8")) or {}
-        errs += fight_mix_problems(c.read_text(encoding="utf-8"), sealed_text, ratio, int(fm.get("party_level", 1) or 1),
-                                   party_size(root))
-    return errs
-
-
-def tier_mix_problems(root):
-    """0.2.6 tolerance check across every installed card: at least half of the regular fights sit in the tier's main band."""
-    from difficulty import get_tier, TIERS, is_set_piece
-    tier = get_tier(root)
-    if not tier:
-        return []
-    P = paths(root)
-    size = party_size(root)
-    regular = []
-    for s in sorted(P["sealed"].glob("card_*.md")):
-        c = P["cards"] / s.name
-        level = int((front_matter(c.read_text(encoding="utf-8")) or {}).get("party_level", 1) or 1) if c.exists() else 1
-        for h, body in sealed_sections(s.read_text(encoding="utf-8")).items():
-            m = re.search(r"^fight: (\{.*\})\s*$", body, re.M)
-            if h.startswith("FIGHT_") and m:
-                f = json.loads(m.group(1))
-                if not is_set_piece(f):
-                    regular.append((h, fight_budget(f, level, size)["band"]))
-    if not regular:
-        return []
-    main = TIERS[tier]["main"]
-    n = sum(1 for _, b in regular if b in main)
-    if n * 2 < len(regular):
-        return [f"campaign: difficulty '{tier}' wants at least half of the regular fights at {' or '.join(main)}; "
-                f"only {n} of {len(regular)} are ({', '.join(f'{h}={b}' for h, b in regular)})"]
-    return []
-
-
-def source_cards(src, level=None, only=None):
-    """(cards, sealed) source files to install: the base cards, with any card written for `level` (src/'level N'/...) replacing its
-    base version. `only` limits to those card numbers."""
-    src = Path(src)
-    cards = {f.name: f for f in sorted((src / "cards").glob("card_*.md"))}
-    sealed = {f.name: f for f in sorted((src / "sealed").glob("card_*.md"))}
-    if level:
-        lv = src / f"level{level}"
-        for kind, dst in (("cards", cards), ("sealed", sealed)):
-            for f in sorted((lv / kind).glob("card_*.md")) if (lv / kind).is_dir() else []:
-                dst[f.name] = f
-    if only:
-        keep = {f"card_{int(c):02d}.md" for c in only}
-        cards = {k: v for k, v in cards.items() if k in keep}
-        sealed = {k: v for k, v in sealed.items() if k in keep}
-        missing = keep - set(cards)
-        if missing:
-            raise SystemExit(f"ERROR: the source has no card(s) {sorted(missing)}")
-    return cards, sealed
-
-
-def install(root, src, level=None, only=None):
-    src = Path(src)
-    P = ensure_layout(root)
-    cards, sealed = source_cards(src, level, only)
-    # never lose a card: anything this install would overwrite is first copied to archive/install_replaced_<time>/
-    olds = [P["cards"] / n for n in cards if (P["cards"] / n).exists()] + [P["sealed"] / n for n in sealed if (P["sealed"] / n).exists()]
-    if not only:
-        olds += [f for f in (P["builder"] / "plan.md",) if f.exists()]
-    if olds:
-        from datetime import datetime
-        ar = P["archive"] / f"install_replaced_{datetime.now():%Y%m%d-%H%M%S}"
-        n = 1
-        while ar.exists():
-            n += 1; ar = P["archive"] / f"install_replaced_{datetime.now():%Y%m%d-%H%M%S}_{n}"
-        ar.mkdir(parents=True, exist_ok=True)
-        for f in olds:
-            shutil.copyfile(f, ar / f"{f.parent.name}_{f.name}")
-    if not only:
-        shutil.copyfile(src / "plan.md", P["builder"] / "plan.md")
-    for n, f in cards.items():
-        shutil.copyfile(f, P["cards"] / n)
-    for n, f in sealed.items():
-        shutil.copyfile(f, P["sealed"] / n)
-    canon = json.loads((src / "npc_registry.json").read_text(encoding="utf-8"))
-    from name_check import check_name  # noqa
-    names = [n["name"] for n in canon["npcs"]]
-    pty = json.loads((src / "party.json").read_text(encoding="utf-8")) if (src / "party.json").exists() else {"party": []}
-    pnames = [c["name"] for c in pty["party"]]
-    lore = read_json(P["shared"] / "lore.json")  # a campaign set in an earlier world: new names must stay distinct from its names
-    if lore:
-        pnames += [n["name"] for n in lore.get("names", []) if n.get("name")]
-    problems = []
-    for i, n in enumerate(names):
-        problems += check_name(n, names[:i] + pnames)
-    if problems:
-        raise SystemExit("ERROR: canon names refused: " + "; ".join(problems))
-    if not only:  # a card-only install never rewrites the canon registry
-        atomic_write_json(P["canon"] / "npc_registry.json", canon)
-    if not P["map_times"].exists():
-        shutil.copyfile(src / "map_times.md", P["map_times"])
-    results = {}
-    for f in sorted(P["cards"].glob("card_*.md")):
-        card = f.stem.split("_")[1]
-        results[card] = validate(root, card)
-    mix = tier_mix_problems(root)
-    if mix:
-        results["campaign"] = mix
-    return results
-
-
-def sync_shared_registry(root, upto_card):
-    """DM-visible registry: NPCs referenced by cards 01..upto_card, never the 'secret' field.
-    Runtime fields (stance, location, alive) already in the shared registry are kept."""
-    P = paths(root)
-    canon = read_json(P["canon"] / "npc_registry.json", {"npcs": []})
-    shared = read_json(P["npc_shared"], {"npcs": []})
-    have = {n["id"]: n for n in shared["npcs"]}
-    wanted = set()
-    for i in range(1, int(upto_card) + 1):
-        f = P["cards"] / f"card_{i:02d}.md"
-        if f.exists():
-            wanted |= set(re.findall(r"NPC-\d+", f.read_text(encoding="utf-8")))
-    for n in canon["npcs"]:
-        if n["id"] in wanted and n["id"] not in have:
-            shared["npcs"].append({k: v for k, v in n.items() if k != "secret"})
-    atomic_write_json(P["npc_shared"], shared)
-    return [n["id"] for n in shared["npcs"]]
-
-
-def revise(root, card, handoff_path):
-    c, _ = card_paths(root, card)
-    h = read_json(handoff_path)
-    text = c.read_text(encoding="utf-8")
-    loc = h["location"]
-    start = f"Starts Day {loc['day']}, {loc['time']}, at {loc['place']} ({loc['region']})."
-    tp = loc.get("travel_position")
-    if tp:
-        start += f" On the road {tp['route']}: {tp['hours_total'] - tp['hours_elapsed']:g} h of {tp['hours_total']:g} h left {tp['mode']}."
-    new = re.sub(r"(## Start \(player-safe\)\n)Day/time/place come from state\.json\.", rf"\1{start}", text)
-    if new == text:
-        new = re.sub(r"(## Start \(player-safe\)\n)Starts Day [^\n]*?\.(?: On the road[^\n]*?\.)?", rf"\1{start}", text)
-    new = re.sub(r'^status: \w+', "status: revised", new, flags=re.M)
-    atomic_write_text(c, new)
-    note = [f"# Change note card {card} (from handoff {h['card']}, {now_iso(root)})",
-            f"- Start set to: {start}"]
-    note += [f"- Deviation to honor: {d}" for d in h.get("deviations_from_card", [])]
-    note += [f"- Player decision to honor: {d['text']}" for d in h.get("player_decisions", [])]
-    note += [f"- Ruling carried forward: {r['text']}" for r in h.get("rulings", [])]
-    note += [f"- NPC stance now: {n['name']} = {n['stance']}" for n in h.get("npcs_met", [])]
-    note.append("- Fights re-checked against the party's actual level by `plan_cards.py validate`.")
-    atomic_write_text(paths(root)["qa"] / f"change_{card}.md", "\n".join(note) + "\n")
-    return validate(root, card)
-
-
-def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    i = sub.add_parser("install"); i.add_argument("--source", required=True)
-    i.add_argument("--level", type=int, help="use the cards written for this start level where the source has them")
-    i.add_argument("--cards", default="", help="comma-separated card numbers to install (default: all)")
-    v = sub.add_parser("validate"); v.add_argument("--card", required=True)
-    r = sub.add_parser("revise"); r.add_argument("--card", required=True); r.add_argument("--handoff", required=True)
-    b = sub.add_parser("budget"); b.add_argument("--card", required=True)
-    sub.add_parser("tier-check")
-    a = ap.parse_args(argv)
-    root = campaign_root(a.root)
-    if a.cmd == "install":
-        res = install(root, a.source, a.level, [c for c in a.cards.split(",") if c.strip()] or None)
-        bad = {k: v for k, v in res.items() if v}
-        for k, v in res.items():
-            print(f"card {k}: {'OK' if not v else 'PROBLEMS: ' + '; '.join(v)}")
-        return 1 if bad else 0
-    if a.cmd == "tier-check":
-        from difficulty import get_tier
-        probs = tier_mix_problems(root)
-        print("\n".join(probs) if probs else f"difficulty mix OK ({get_tier(root) or 'no tier: campaign made before 0.2.6'})")
-        return 1 if probs else 0
-    if a.cmd == "budget":
-        c, s = card_paths(root, a.card)
-        fm = front_matter(c.read_text(encoding="utf-8"))
-        for h, body in sealed_sections(s.read_text(encoding="utf-8")).items():
-            m = re.search(r"^fight: (\{.*\})\s*$", body, re.M)
-            if m:
-                print(h, json.dumps(fight_budget(json.loads(m.group(1)), int(fm["party_level"]), party_size(root))))
-        return 0
-    NOTES.clear()
-    errs = validate(root, a.card) if a.cmd == "validate" else revise(root, a.card, a.handoff)
-    note = ("\nNOTES (not blocking):\n  " + "\n  ".join(NOTES)) if NOTES and a.cmd == "validate" else ""
-    if errs:
-        print("PROBLEMS:\n  " + "\n  ".join(errs) + note); return 1
-    print(f"card {a.card} OK" + note); return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
-~~~~~~
-
-<!-- FILE: scripts/pronouns.py sha256=63aa97ee2180cf0319de3a730650da595fdeb759fc3a191bce7a5789c480267d -->
-~~~~~~python
-#!/usr/bin/env python3
-"""Draft checker: compares every he/she/his/her/him in narration against the party and NPC registries.
-Flags mismatches and characters with no pronoun on file (use the name, never a guess).
-
-  pronouns.py check --file draft.txt      or      echo "text" | pronouns.py check
-Exit 0 clean, 1 problems. Heuristic: a pronoun outside quotation marks must fit at least one character named in the
-same sentence or either of the two sentences before it (so "Orla smiles at Bram; she ..." is fine). Pronouns inside
-quoted speech are not checked (they can refer to anyone). Ambiguous text should name the person instead.
+  lookup.py --dm dm02 gm FIGHT_02_A
 """
 import argparse
 import re
@@ -465,285 +32,589 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cb_common import campaign_root, paths, read_json  # noqa: E402
+from cb_common import append_jsonl, atomic_write_json, campaign_root, now_iso, paths, read_json  # noqa: E402
 
-PRON = {"he": "he/him", "him": "he/him", "his": "he/him", "himself": "he/him",
-        "she": "she/her", "her": "she/her", "hers": "she/her", "herself": "she/her"}
-SENT = re.compile(r"(?<=[.!?])\s+|\n+")
-WORD = re.compile(r"[A-Za-z']+")
-QUOTED = re.compile(r'"[^"]*"|\u201c[^\u201d]*\u201d')
+POINTER = re.compile(r"lookup gm ([A-Z0-9_]+)")
 
 
-def registry(root):
-    p = paths(root)
-    people = {}
-    st = read_json(p["state"], {}) or {}
-    for c in st.get("party", []):
-        people[c["name"]] = c.get("pronouns")
-    for n in (read_json(p["npc_shared"], {"npcs": []}) or {"npcs": []})["npcs"]:
-        people[n["name"]] = n.get("pronouns")
-    return people
+def allowed(root, dm):
+    card = paths(root)["dm"] / dm / "card.md"
+    if not card.exists():
+        raise SystemExit(f"ERROR: {card} not found")
+    return set(POINTER.findall(card.read_text(encoding="utf-8"))), card
 
 
-def name_keys(people):
-    """Map each full name and each distinctive name token to the full name."""
-    keys = {}
-    for full in people:
-        keys[full.lower()] = full
-        for tok in full.split():
-            if len(tok) >= 3 and tok[0].isupper():
-                keys.setdefault(tok.lower(), full)
-    return keys
+def section(text, heading):
+    m = re.search(rf"^## {re.escape(heading)}\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
+    return m.group(1).strip() if m else None
 
 
-def check(text, people):
-    keys = name_keys(people)
-    problems, recent = [], []  # recent: named characters of the previous two sentences
-    for sent in [s for s in SENT.split(text) if s.strip()]:
-        words = WORD.findall(sent)
-        named = []
-        for w in words:
-            k = w.lower()
-            if k.endswith("'s"):
-                k = k[:-2]
-            if w[0].isupper() and k in keys and keys[k] not in named:
-                named.append(keys[k])
-        for full in named:
-            if not people.get(full):
-                problems.append(f"no pronoun on file for {full}: use the name, never a guess")
-        cands = list(dict.fromkeys(named + [c for grp in reversed(recent) for c in grp]))
-        # pronouns inside quoted speech are not checked
-        words = WORD.findall(QUOTED.sub(" ", sent))
-        for w in words:
-            p = PRON.get(w.lower())
-            if not p or not cands:
-                continue
-            if not any(people.get(c) == p for c in cands):
-                who = ", ".join(f"{c} ({people.get(c) or 'none on file'})" for c in cands)
-                problems.append(f"'{w}' does not fit {who}: \"{sent.strip()[:120]}\"")
-        if named:
-            recent = (recent + [named])[-2:]
-    return sorted(set(problems))
+def open_sealed(root, dm, heading):
+    ok, card = allowed(root, dm)
+    if heading not in ok:
+        raise SystemExit(f"ERROR: {heading} is not referenced by {dm}'s card; refusing")
+    num = dm[-2:]
+    sealed = paths(root)["dm"] / dm / "sealed.md"
+    if not sealed.exists():
+        raise SystemExit(f"ERROR: no sealed file for {dm}")
+    body = section(sealed.read_text(encoding="utf-8"), heading)
+    if body is None:
+        raise SystemExit(f"ERROR: heading {heading} not found in sealed file")
+    append_jsonl(paths(root)["sealed_opened"], {"at": now_iso(root), "dm": dm, "heading": heading})
+    notes_p = paths(root)["notes"]
+    notes = read_json(notes_p, {}) or {}
+    notes.setdefault("sealed_in_play", [])
+    if heading not in notes["sealed_in_play"]:
+        notes["sealed_in_play"].append(heading)
+        atomic_write_json(notes_p, notes)
+    return body
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root")
+    ap.add_argument("--root"); ap.add_argument("--dm", required=True)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    c = sub.add_parser("check"); c.add_argument("--file")
+    g = sub.add_parser("gm"); g.add_argument("heading")
     a = ap.parse_args(argv)
-    text = Path(a.file).read_text(encoding="utf-8") if a.file else sys.stdin.read()
-    probs = check(text, registry(campaign_root(a.root)))
-    if probs:
-        print("PRONOUN PROBLEMS:\n  " + "\n  ".join(probs)); return 1
-    print("pronouns OK"); return 0
+    print(open_sealed(campaign_root(a.root), a.dm, a.heading)); return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
 ~~~~~~
 
-<!-- FILE: scripts/qa_harness.py sha256=3c619306a34042ec087018b012c21a98bb7cea95d038c721e81ce303f568f8a9 -->
+<!-- FILE: scripts/lore_export.py sha256=55503f2cf4b1f06d483b44aad73439d5e712f12d8d6d03ff963ec300eab28206 -->
 ~~~~~~python
 #!/usr/bin/env python3
-"""QA transcript harness for the tester. It records the transcript JSON that `qa_run.py score` reads, and it fills in the
-things a tester used to forget or could not see: the sandbox state hash BEFORE and AFTER every turn, whether anything changed
-between turns outside a turn, the exact status block `campaign.py status` prints after the turn, the roll-log length, and a word count that excludes the status block (same as the reply-length cap).
-It never changes the sandbox state; it only reads it. Runs are kept in builder/qa/runs/<card>_<time>/ and never overwritten.
+"""World bible: the lore of a finished (or any) campaign, written to NEW files under <campaign>/export/ so a later campaign
+in the same universe can reuse it. Nothing that already exists in the campaign folder is ever edited, moved or deleted.
 
-  qa_harness.py --root R start  --card 01                    (after `qa_run.py prepare`) opens a run
-  qa_harness.py --root R begin  --kind play|fight|auto_fight|can_i|missed_probe|interrogation|welcome|campaign_end --player "text"
-        call BEFORE the sandbox DM handles the player's message (turn 1 is the DM's welcome: --kind welcome --player "(card start)")
-        (--opened A,B and --scene-end also work here, but the DM only knows them after resolving the turn: prefer `end`)
-  qa_harness.py --root R end    --dm-file reply.txt   (or --dm "text")  [--opened A,B] [--scene-end] [--travel "A|B|foot|2" [--partial]] [--force]
-        call AFTER the DM's full reply (status block included) is known. --opened = sealed headings the DM opened THIS turn,
-        --scene-end = the turn ended a scene; both are merged with anything given at `begin`.
-        It REFUSES (exit 3, nothing recorded) a reply whose status block is malformed or differs from `campaign.py status`, or that cites
-        a roll id from an earlier turn (initiative included) or one not in the log: have the DM fix the reply and run `end` again.
-        --force records it anyway, marked, and the scorer fails it. It also lists any state-changing command the turn ran, and warns
-        on a can_i turn that ran one (a question must change nothing; npc-meet counts).
-  qa_harness.py --root R finish --rating 3 --reason "one line" [--reached-end]     writes transcript.json, hashes.jsonl, and prints the score command
-  qa_harness.py --root R show                                  the open run so far
+  lore_export.py --root R export [--if-changed]     writes export/world_bible.json (both layers, builder side only) and
+                                                      export/world_bible.md (revealed canon only, safe to read to anyone).
+                                                      A later export writes world_bible_2.json / _2.md ... (never overwrites).
+  lore_export.py --root R validate [--file F]       cross-checks the bible against the campaign's own registries, final state
+                                                      and handoffs, and scans for sealed lore inside the revealed layer.
+  lore_export.py --root R note --kind K ...         author notes, appended to export/world_bible_notes.jsonl (a new file):
+        --kind faction --name N --text "state at the end"     --kind place --name N --text T
+        --kind legacy --text "what the world remembers"       --kind timeline --text T [--day D]
+        --kind item --name N --text "where it ended up"       --kind fate --npc NPC-ID --fate missing|alive|dead --text T
+        --kind reveal --npc NPC-ID --text "what the player learned"   (moves that NPC's secret to the revealed layer)
+        --kind sealed --text "author-only lore"
+  lore_export.py --root R show                      prints the latest bible's revealed layer as readable text
+
+Two layers. REVEALED canon is what the player saw: handoff decisions, met NPCs, the final state, the ride-time chart, the
+interview's setting/tone answers, recaps, and author notes of the kinds above. SEALED lore (NPC secrets, unmet NPCs, the
+plan's GM-only arc, sealed card sections, 'sealed' notes) stays in the builder-side file and goes only to the builder.
+Backfill for a campaign that predates this feature: run `export` on it, then add `note` entries for factions and legacy.
 """
 import argparse
+import hashlib
 import json
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cb_common import atomic_write_json, atomic_write_text, campaign_root, now_iso, paths, read_json, read_jsonl, sha256_file  # noqa: E402
-from reply_check import split_status  # noqa: E402
 
-KINDS = {"welcome", "play", "fight", "auto_fight", "can_i", "missed_probe", "interrogation", "campaign_end"}
-
-
-class Rejected(Exception):
-    def __init__(self, problems):
-        super().__init__("; ".join(problems))
-        self.problems = problems
+SCHEMA = 1
+NOTE_KINDS = {"faction", "place", "legacy", "timeline", "item", "fate", "reveal", "sealed"}
+FATES = {"alive", "dead", "missing"}
+STORY_ANSWERS = ["setting_type", "tone", "enemies", "lethality", "hard_lines", "humor", "story_fight_ratio", "setting", "twists"]
+SHINGLE = 7
 
 
-def sandbox(root, card):
-    return paths(root)["qa"] / f"sandbox_{card}"
+def norm(s):
+    return " ".join(re.sub(r"[^a-z0-9' ]+", " ", str(s).lower().replace("’", "'")).split())
 
 
-def runs_dir(root):
-    return paths(root)["qa"] / "runs"
+def shingles(text, n=SHINGLE):
+    w = norm(text).split()
+    return {" ".join(w[i:i + n]) for i in range(max(0, len(w) - n + 1))}
 
 
-def open_run(root):
-    cur = read_json(runs_dir(root) / "current.json")
-    if not cur:
-        raise SystemExit("ERROR: no open run; start one with `qa_harness.py start --card NN`")
-    return cur, Path(cur["dir"])
+def export_dir(root):
+    return Path(root) / "export"
 
 
-def snap(sb):
-    """What the sandbox looks like right now: state hash, state-log length, roll-log length, and the status block."""
-    P = paths(sb)
-    st = read_json(P["state"])
-    from campaign import status_block  # noqa
-    return {"state": sha256_file(P["state"]), "state_log": len(read_jsonl(P["state_log"])),
-            "rolls": len(read_jsonl(P["rolllog"])), "status": status_block(st)}
+def bible_files(root):
+    """Existing bibles, oldest first: world_bible.json, world_bible_2.json, ..."""
+    d = export_dir(root)
+    if not d.is_dir():
+        return []
+    def key(p):
+        m = re.fullmatch(r"world_bible(?:_(\d+))?\.json", p.name)
+        return int(m.group(1) or 1) if m else None
+    fs = [(key(p), p) for p in d.iterdir() if key(p) is not None]
+    return [p for _, p in sorted(fs)]
 
 
-def load_turns(rd):
-    return read_json(rd / "turns.json", {"turns": []})
+def latest_bible(root):
+    fs = bible_files(root)
+    return fs[-1] if fs else None
 
 
-def cmd_start(root, card):
-    sb = sandbox(root, card)
-    if not (sb / "qa_meta.json").exists():
-        raise SystemExit("ERROR: run `qa_run.py prepare --card NN` first")
-    rd = runs_dir(root) / f"{card}_{datetime.now():%Y%m%d-%H%M%S}"
-    rd.mkdir(parents=True, exist_ok=False)
-    s = snap(sb)
-    atomic_write_json(rd / "turns.json", {"card": card, "started": now_iso(root), "start": s, "turns": [], "pending": None})
-    atomic_write_json(runs_dir(root) / "current.json", {"card": card, "dir": str(rd), "sandbox": str(sb)})
-    return rd, s
+def sections(text):
+    """'## HEADING' -> body, for plan.md and sealed card files."""
+    out, cur = {}, None
+    for line in text.splitlines():
+        m = re.match(r"^##\s+(.*?)\s*$", line)
+        if m:
+            cur = m.group(1); out[cur] = []
+        elif cur is not None:
+            out[cur].append(line)
+    return {k: "\n".join(v).strip() for k, v in out.items()}
 
 
-def cmd_begin(root, kind, player, opened, scene_end):
-    cur, rd = open_run(root)
-    if kind not in KINDS:
-        raise SystemExit(f"ERROR: kind must be one of {sorted(KINDS)}")
-    data = load_turns(rd)
-    if data.get("pending"):
-        raise SystemExit("ERROR: the previous turn was never closed; run `end` for it first")
-    s = snap(Path(cur["sandbox"]))
-    prev_after = data["turns"][-1]["state_after"] if data["turns"] else data["start"]["state"]
-    data["pending"] = {"kind": kind, "player": player, "opened": [x for x in (opened or "").split(",") if x],
-                       "scene_end": bool(scene_end), "state_before": s["state"], "before": s,
-                       "gap_before_turn": s["state"] != prev_after}
-    atomic_write_json(rd / "turns.json", data)
-    return data["pending"]
+def card_titles(root):
+    out = {}
+    for f in sorted(paths(root)["cards"].glob("card_[0-9][0-9].md")):
+        m = re.search(r'^title:\s*"?(.*?)"?\s*$', f.read_text(encoding="utf-8"), re.M)
+        out[f.stem.split("_")[1]] = m.group(1) if m else ""
+    return out
 
 
-def cmd_end(root, dm, travel, partial, opened="", scene_end=False, force=False, continued=False):
-    cur, rd = open_run(root)
-    data = load_turns(rd)
-    pend = data.get("pending")
-    if not pend:
-        raise SystemExit("ERROR: no turn is open; run `begin` first")
-    s = snap(Path(cur["sandbox"]))
-    from reply_check import roll_problems, status_problems  # noqa
-    problems = status_problems(dm, s["status"]) + roll_problems(dm, pend["before"]["rolls"], s["rolls"])
-    if problems and not force:
-        raise Rejected(problems)
-    log = read_jsonl(paths(Path(cur["sandbox"]))["state_log"])[pend["before"]["state_log"]:s["state_log"]]
-    ops = [e["op"] + (" " + " ".join(str(v) for k, v in e.get("args", {}).items() if k in ("id", "item", "dest", "char")) if e.get("args") else "")
-           for e in log]
-    ops = [o.strip() for o in ops]
-    turn = {"n": len(data["turns"]) + 1, "kind": pend["kind"], "player": pend["player"], "dm": dm, "opened": sorted(set(pend["opened"]) | {x for x in (opened or "").split(",") if x}),
-            "scene_end": bool(pend["scene_end"] or scene_end), "ops": ops, "state_before": pend["state_before"], "state_after": s["state"],
-            "status_expected": s["status"], "rolls_before": pend["before"]["rolls"], "rolls_after": s["rolls"],
-            "state_log_before": pend["before"]["state_log"], "state_log_after": s["state_log"],
-            "gap_before_turn": pend["gap_before_turn"], "dm_words": len(split_status(dm)[0].split())}
-    if problems:
-        turn["forced_problems"] = problems
-    if travel:
-        a, b, mode, hours = (x.strip() for x in travel.split("|"))
-        if partial and continued:
-            raise SystemExit("ERROR: --partial (stopped mid-leg) and --continued (finishing a leg begun earlier) cannot be combined")
-        turn["travel"] = {"a": a, "b": b, "mode": mode, "hours": float(hours), **({"partial": True} if partial else {}),
-                          **({"continued": True} if continued else {})}
-    data["turns"].append(turn)
-    data["pending"] = None
-    atomic_write_json(rd / "turns.json", data)
-    return turn
+def places_from(chart_text):
+    out = []
+    for line in (chart_text or "").splitlines():
+        m = re.match(r"^\s*(.+?)\s+<->\s+(.+?)\s{2,}", line)
+        if m:
+            out += [m.group(1).strip(), m.group(2).strip()]
+    return out
 
 
-def cmd_finish(root, rating, reason, reached_end):
-    cur, rd = open_run(root)
-    data = load_turns(rd)
-    if data.get("pending"):
-        raise SystemExit("ERROR: a turn is still open; run `end` for it first")
-    if not data["turns"]:
-        raise SystemExit("ERROR: no turns recorded")
-    out = {"turns": data["turns"], "tester_rating": rating, "tester_reason": reason, "reached_end": bool(reached_end),
-           "run": {"card": data["card"], "started": data["started"], "finished": now_iso(root), "harness": "qa_harness.py"}}
-    atomic_write_json(rd / "transcript.json", out)
-    lines = "\n".join(json.dumps({"turn": t["n"], "kind": t["kind"], "state_before": t["state_before"], "state_after": t["state_after"],
-                                  "changed": t["state_before"] != t["state_after"], "gap_before_turn": t["gap_before_turn"],
-                                  "rolls": [t["rolls_before"], t["rolls_after"]]}) for t in data["turns"]) + "\n"
-    atomic_write_text(rd / "hashes.jsonl", lines)
-    (runs_dir(root) / "current.json").rename(runs_dir(root) / f"closed_{rd.name}.json")
-    return rd
+def read_notes(root):
+    return read_jsonl(export_dir(root) / "world_bible_notes.jsonl")
+
+
+SEALED_ID = re.compile(r"\b(?:FIGHT|SCENE|CLUE|SECRET|TWIST|REVEAL|STAGE)_[0-9]{2}(?:_[A-Z0-9]+)*\b")
+
+
+def player_text(s):
+    """0.2.7 (playtest brutal B10): exported 'what the player saw' text never carries DM-side heading ids or the word 'sealed'."""
+    s = SEALED_ID.sub("", str(s))
+    s = re.sub(r"\b(?:the )?sealed\b ?", "", s, flags=re.I)
+    s = re.sub(r"\(\s*\)", "", s)
+    s = re.sub(r"\s{2,}", " ", s).strip(" ;,")
+    return s
+
+
+def ratio_label(v):
+    try:
+        from plan_cards import ratio_bucket
+        b = ratio_bucket(v)
+    except Exception:
+        b = None
+    return {"story-heavy": "story-heavy", "balanced": "even split", "fight-heavy": "fight-heavy"}.get(b, v)
+
+
+def build(root):
+    root = Path(root)
+    P = paths(root)
+    state = read_json(P["state"])
+    if state is None:
+        raise SystemExit("ERROR: no shared/state.json; nothing to export")
+    iv = read_json(P["builder"] / "interview.json", {}) or {}
+    answers = {k: v["value"] for k, v in (iv.get("answers") or {}).items()}
+    shared_reg = {n["id"]: n for n in (read_json(P["npc_shared"], {"npcs": []}) or {"npcs": []})["npcs"]}
+    canon = {n["id"]: n for n in (read_json(P["canon"] / "npc_registry.json", {"npcs": []}) or {"npcs": []})["npcs"]}
+    handoffs = [(f, read_json(f)) for f in sorted(P["handoffs"].glob("handoff_*.json"))]
+    notes = read_notes(root)
+    titles = card_titles(root)
+    chart = P["map_times"].read_text(encoding="utf-8") if P["map_times"].exists() else ""
+    met = {n["id"]: n for n in state.get("npcs_met", [])}
+    for _, h in handoffs:
+        for n in h.get("npcs_met", []):
+            met.setdefault(n["id"], n)
+    rec_notes = {n["npc"]: n for n in notes if n["kind"] == "reveal" and n.get("npc")}
+    fate_notes = {n["npc"]: n for n in notes if n["kind"] == "fate"}
+
+    npcs, unmet = [], []
+    for nid in sorted(set(canon) | set(shared_reg) | set(met)):
+        reg = {**canon.get(nid, {}), **shared_reg.get(nid, {}), **met.get(nid, {})}
+        reg.pop("secret", None)
+        if nid not in met and nid not in shared_reg:
+            c = canon.get(nid, {})
+            unmet.append({k: c.get(k) for k in ("id", "name", "gender", "pronouns", "role", "location") if c.get(k)} | ({"secret": c["secret"]} if c.get("secret") else {}))
+            continue
+        alive = reg.get("alive", True)
+        fate = "alive" if alive is True else "dead" if alive is False else str(alive)
+        if nid in fate_notes and fate_notes[nid]["fate"] == "missing" and fate == "alive":
+            fate = "missing"
+        e = {"id": nid, "name": reg.get("name"), "gender": reg.get("gender"), "pronouns": reg.get("pronouns"), "role": reg.get("role"),
+             "fate": fate, "location": reg.get("location"), "relationship_to_party": reg.get("stance"),
+             "last_seen_day": reg.get("last_seen_day")}
+        if reg.get("age") is not None:
+            e["age"] = reg["age"]
+        if nid in fate_notes:
+            e["fate_note"] = fate_notes[nid]["text"]
+        if nid in rec_notes:
+            e["revealed_secret"] = rec_notes[nid]["text"]
+        npcs.append(e)
+
+    loc = state["location"]
+    places, seen = [], set()
+    def add_place(name, why):
+        if name and "(" in name and ")" not in name:  # 0.2.8 m15: "the Third Lantern waystation (after the raid" -> the place only
+            name = name.split("(")[0].strip()
+        if name and name.lower() not in seen:
+            seen.add(name.lower()); places.append({"name": name, "region": None, "known_from": why})
+    for n in places_from(chart):
+        add_place(n, "ride-time chart")
+    add_place(loc.get("place"), "final location")
+    for _, h in handoffs:
+        add_place((h.get("location") or {}).get("place"), f"handoff {h.get('card')}")
+    for e in npcs:
+        for part in re.split(r",", e.get("location") or "")[:1]:
+            part = part.strip()
+            # 0.2.7 (playtest normal m5): "with the party at Gullet Reach" is where a person is, not a place name
+            mm = re.match(r"^(?:with (?:the )?party|travel+ing with (?:the )?party|on the road)(?:\s+(?:at|in|near)\s+(.+))?$", part, re.I)
+            if mm:
+                part = (mm.group(1) or "").strip()
+            add_place(part, "NPC location")
+    for p in places:
+        p["region"] = loc.get("region")
+    for n in notes:
+        if n["kind"] == "place":
+            add_place(n.get("name"), "author note")
+            [p.update({"text": n["text"]}) for p in places if p["name"].lower() == n["name"].lower()]
+
+    timeline, seen_t = [], set()
+    for f, h in handoffs:
+        c = h["card"]
+        ev = [player_text(d["text"]) for d in h.get("player_decisions", [])]
+        for t in ev:
+            seen_t.add(t)
+        timeline.append({"chapter": c, "title": titles.get(c, ""), "day_at_end": (h.get("location") or {}).get("day"), "events": ev})
+    cur = (read_json(P["notes"], {}) or {}).get("player_decisions", [])
+    extra = [player_text(d["text"]) for d in cur if player_text(d["text"]) not in seen_t]
+    if extra:
+        timeline.append({"chapter": "now", "title": "since the last handoff", "day_at_end": loc.get("day"), "events": extra})
+    for n in notes:
+        if n["kind"] == "timeline":
+            timeline.append({"chapter": "note", "title": "author note", "day_at_end": n.get("day"), "events": [n["text"]]})
+
+    items = []
+    for c in state["party"]:
+        for i in c.get("single_use_items", []):
+            items.append({"name": i["name"], "holder": c["name"], "status": "used up" if i.get("expended") else "unused, carried"})
+    for g in state["party_shared"].get("loose_gear", []):
+        items.append({"name": g if isinstance(g, str) else g.get("name", str(g)), "holder": "the party (loose gear)", "status": "carried"})
+    for m in state["party_shared"].get("mount_history", []):
+        items.append({"name": f"{m['name']} the {m['type']}", "holder": "the party", "status": f"gone: {m.get('gone', '')}"})
+    for n in notes:
+        if n["kind"] == "item":
+            items.append({"name": n["name"], "holder": "see note", "status": n["text"]})
+
+    def dead(c):
+        return any(str(x).strip().lower() == "dead" for x in c.get("conditions", []))
+    remembered = [e for t in timeline for e in t["events"]]
+    legacy = {"members": [{"id": c["id"], "name": c["name"], "pronouns": c["pronouns"], "class": c["class"], "level": c.get("level"),
+                           "fate": "dead" if dead(c) else "alive"} for c in state["party"]]
+                          + [{"id": f["id"], "name": f["name"], "pronouns": (f.get("sheet") or {}).get("pronouns", ""),  # 0.2.8 M3: the fallen
+                              "class": (f.get("sheet") or {}).get("class", ""), "level": (f.get("sheet") or {}).get("level"),
+                              "fate": (f"fell on Day {f.get('day')}: {player_text(f.get('reason', ''))}" if f.get("dead", True) else f"left the party: {player_text(f.get('reason', ''))}"),  # 0.2.9 (N-R3-6)
+                              "fallen": True} for f in state.get("fallen", [])],
+              "remembered_for": remembered, "author_notes": [n["text"] for n in notes if n["kind"] == "legacy"]}
+    threads = [{"id": t["id"], "text": t["text"], "type": t.get("type")} for t in state.get("open_threads", [])]
+    factions = [{"name": n["name"], "state_at_end": n["text"]} for n in notes if n["kind"] == "faction"]
+    recaps = []
+    for f in sorted(P["recaps"].glob("*.md")):
+        recaps.append({"file": f.name, "text": f.read_text(encoding="utf-8").strip()})
+
+    names = []
+    def add_name(n, kind):
+        if n:
+            names.append({"name": n, "kind": kind})
+    for e in npcs: add_name(e["name"], "npc")
+    for c in state["party"]: add_name(c["name"], "party")
+    for p in places: add_name(p["name"], "place")
+    for f in factions: add_name(f["name"], "faction")
+
+    # sealed layer
+    plan = P["builder"] / "plan.md"
+    plan_secs = sections(plan.read_text(encoding="utf-8")) if plan.exists() else {}
+    arc = next((v for k, v in plan_secs.items() if k.lower().startswith("arc")), "")
+    peek = next((v for k, v in plan_secs.items() if k.lower().startswith("peek")), "")
+    opened = set()  # 0.2.7 (playtest normal m5): sealed headings the DM opened in play are things the player learned
+    for _, h in handoffs:
+        opened |= {str(x).split()[0] for x in h.get("sealed_in_play", []) if str(x).strip()}
+    opened |= {str(x).split()[0] for x in (read_json(P["notes"], {}) or {}).get("sealed_in_play", []) if str(x).strip()}
+    sealed_sections = []
+    for f in sorted(P["sealed"].glob("card_[0-9][0-9].md")):
+        for head, body in sections(f.read_text(encoding="utf-8")).items():
+            sealed_sections.append({"card": f.stem.split("_")[1], "id": head, "text": body} | ({"opened_in_play": True} if head in opened else {}))
+    secrets = []
+    for nid, c in sorted(canon.items()):
+        if c.get("secret") and nid not in rec_notes:
+            secrets.append({"id": nid, "name": c.get("name"), "secret": c["secret"]})
+    sealed = {"npc_secrets": secrets, "unmet_npcs": unmet, "arc": arc, "sealed_sections": sealed_sections,
+              "author_notes": [n["text"] for n in notes if n["kind"] == "sealed"],
+              "rule": "builder (author) side only: never into a DM kit, a DM folder or any player-facing text unless the new campaign's cards reveal it in play"}
+
+    bible = {
+        "schema": SCHEMA, "campaign_id": state["campaign_id"], "exported_at": now_iso(root), "layers": ["revealed", "sealed"],
+        "source": {"state_sha256": sha256_file(P["state"]), "handoffs": {f.name: sha256_file(f) for f, _ in handoffs},
+                   "notes_sha256": hashlib.sha256(json.dumps(notes, sort_keys=True).encode()).hexdigest()},
+        "revealed": {
+            "setting": {k: ratio_label(answers[k]) if k == "story_fight_ratio" else answers[k] for k in STORY_ANSWERS if k in answers},
+            "premise_player_safe": peek,
+            "end": {"region": loc.get("region"), "place": loc.get("place"), "day": loc.get("day")},
+            "places": places, "ride_time_chart": chart, "factions": factions, "npcs": npcs, "timeline": timeline,
+            "items": items, "party_legacy": legacy, "open_threads": threads, "names": names, "recaps": recaps,
+        },
+        "sealed": sealed,
+    }
+    return bible
+
+
+def write_bible(root, bible, md=True):
+    d = export_dir(root); d.mkdir(parents=True, exist_ok=True)
+    n = 1
+    while (d / ("world_bible.json" if n == 1 else f"world_bible_{n}.json")).exists():
+        n += 1
+    stem = "world_bible" if n == 1 else f"world_bible_{n}"
+    atomic_write_json(d / f"{stem}.json", bible)
+    if md:
+        atomic_write_text(d / f"{stem}.md", render_md(bible))
+    return d / f"{stem}.json"
+
+
+def render_md(b):
+    r = b["revealed"]
+    L = [f"# World bible: {b['campaign_id']} (revealed canon only)", "",
+         f"_Exported {b['exported_at']}. This file holds only what the player saw. Sealed lore is in the builder-side JSON and is never copied here._", ""]
+    s = r["setting"]
+    if s:
+        L += ["## Setting and tone"] + [f"- {k.replace('_', ' ')}: {v}" for k, v in s.items()] + [""]
+    if r.get("premise_player_safe"):
+        L += ["## Premise (player-safe)", r["premise_player_safe"], ""]
+    L += [f"## Where it ended\nDay {r['end']['day']}, {r['end']['place']} ({r['end']['region']})", ""]
+    L += ["## Places"] + [f"- {p['name']}" + (f": {p['text']}" if p.get("text") else "") for p in r["places"]] + [""]
+    if r["ride_time_chart"]:
+        L += ["## Ride-time chart", r["ride_time_chart"].strip(), ""]
+    L += ["## Factions (state at the end)"] + ([f"- {f['name']}: {f['state_at_end']}" for f in r["factions"]] or ["- none recorded"]) + [""]
+    L += ["## People"]
+    for n in r["npcs"]:
+        L.append(f"- {n['name']} ({n['pronouns']}), {n['role']}. Fate: {n['fate']}. Relationship to the party: {n['relationship_to_party']}."
+                 + (f" {n['revealed_secret']}" if n.get("revealed_secret") else "") + (f" {n['fate_note']}" if n.get("fate_note") else ""))
+    L += ["", "## What happened (canon timeline)"]
+    for t in r["timeline"]:
+        L.append(f"- Chapter {t['chapter']}: {t['title']}" + (f" (day {t['day_at_end']})" if t.get("day_at_end") else ""))
+        L += [f"  - {e}" for e in t["events"]]
+    L += ["", "## Notable items and where they ended up"] + [f"- {i['name']}: {i['status']} ({i['holder']})" for i in r["items"]]
+    pl = r["party_legacy"]
+    L += ["", "## The party's legacy"] + [f"- {m['name']} ({m['pronouns']}), {m['class']}, {m['fate']}" for m in pl["members"]]
+    L += [f"- {x}" for x in pl["author_notes"]]
+    L += ["", "## Open threads"] + ([f"- {t['id']}: {t['text']}" for t in r["open_threads"]] or ["- none"])
+    return "\n".join(L) + "\n"
+
+
+def revealed_strings(bible):
+    """Every string of the revealed layer except reveal-note text (explicitly declared player-safe)."""
+    out = []
+    def walk(x, key=None):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if k != "revealed_secret":
+                    walk(v, k)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v, key)
+        elif isinstance(x, str):
+            out.append(x)
+    walk(bible["revealed"])
+    return out
+
+
+def sealed_phrases(sealed):
+    """Texts that must not appear in revealed/player/DM text: secrets, GM-only arc, sealed sections, author notes."""
+    out = [s["secret"] for s in sealed.get("npc_secrets", [])]
+    out += [u["secret"] for u in sealed.get("unmet_npcs", []) if u.get("secret")]
+    out += [q["text"] for q in sealed.get("quarantined", [])]
+    out += [sealed.get("arc", "")] + [s["text"] for s in sealed.get("sealed_sections", []) if not s.get("opened_in_play")] + list(sealed.get("author_notes", []))
+    return [t for t in out if t and len(norm(t).split()) >= 3]
+
+
+def shash(sh):
+    return hashlib.sha1(sh.encode()).hexdigest()[:12]
+
+
+_PH_CACHE = {}
+_SEAL_CACHE = {}
+
+
+def phrase_hashes(p):
+    h = _PH_CACHE.get(p)
+    if h is None:
+        h = _PH_CACHE[p] = frozenset(shash(x) for x in shingles(p))
+    return h
+
+
+def find_leaks(text, phrases, exempt=None):
+    """Sealed phrases (whole, or sharing a 7-word run) found in text. `exempt` = hashed 7-word runs that are legitimately public
+    (a foreign campaign's sealed notes restate its public canon). Returns the offending phrase starts."""
+    exempt = exempt if isinstance(exempt, (set, frozenset)) else set(exempt or ())
+    nt = norm(text)
+    th = {shash(x) for x in shingles(text)}
+    out = []
+    for p in phrases:
+        ph = phrase_hashes(p)
+        if (not ph and norm(p) in nt) or ((ph - exempt) & th):
+            out.append(p.strip().splitlines()[0][:80])
+    return out
+
+
+def leaks(text, sealed):
+    """Leak check against a whole sealed layer (phrases + its exempt hashes)."""
+    key = id(sealed)
+    cache = _SEAL_CACHE.get(key)
+    if cache is None or cache[0] is not sealed:
+        cache = _SEAL_CACHE[key] = (sealed, sealed_phrases(sealed), frozenset(sealed.get("exempt_shingles") or ()))
+    return find_leaks(text, cache[1], cache[2])
+
+
+def revealed_leaks(b):
+    """Leak scan, one string at a time (joining strings would invent 7-word runs across item boundaries)."""
+    found = []
+    for t in revealed_strings(b):
+        if len(t) > 20:
+            found += leaks(t, b["sealed"])
+    return list(dict.fromkeys(found))
+
+
+def validate(root, file=None):
+    root = Path(root)
+    P = paths(root)
+    f = Path(file) if file else latest_bible(root)
+    if not f or not f.exists():
+        return ["no world bible found (run `lore_export.py export`)"], []
+    b = read_json(f)
+    errs, warns = [], []
+    for k in ("schema", "campaign_id", "revealed", "sealed", "source"):
+        if k not in b:
+            errs.append(f"missing key {k}")
+    if errs:
+        return errs, warns
+    r = b["revealed"]
+    canon = {n["id"]: n for n in (read_json(P["canon"] / "npc_registry.json", {"npcs": []}) or {"npcs": []})["npcs"]}
+    shared = {n["id"]: n for n in (read_json(P["npc_shared"], {"npcs": []}) or {"npcs": []})["npcs"]}
+    state = read_json(P["state"])
+    met = {n["id"]: n for n in state.get("npcs_met", [])}
+    pron_of = {"male": {"he/him"}, "female": {"she/her"}}
+    for e in r["npcs"]:
+        nid = e["id"]
+        truth = {**canon.get(nid, {}), **shared.get(nid, {}), **met.get(nid, {})}
+        for fld in ("name", "pronouns", "gender", "role"):
+            if truth.get(fld) is not None and e.get(fld) != truth.get(fld):
+                errs.append(f"{nid} {e.get('name')}: {fld} is {e.get(fld)!r} in the bible but {truth.get(fld)!r} in the campaign registry")
+        if e.get("gender") in pron_of and e.get("pronouns") not in pron_of[e["gender"]]:
+            errs.append(f"{nid} {e.get('name')}: pronouns {e.get('pronouns')!r} do not match gender {e.get('gender')!r}")
+        if e["fate"] not in FATES:
+            errs.append(f"{nid}: fate {e['fate']!r} is not one of {sorted(FATES)}")
+        alive = truth.get("alive", True)
+        if alive is False and e["fate"] != "dead":
+            errs.append(f"{nid} {e.get('name')}: registry says dead, bible says {e['fate']}")
+        if alive is True and e["fate"] == "dead":
+            errs.append(f"{nid} {e.get('name')}: registry says alive, bible says dead")
+    ids = [e["id"] for e in r["npcs"]]
+    if len(ids) != len(set(ids)):
+        errs.append("duplicate NPC ids in the bible")
+    for n in met.values():
+        if n["id"] not in ids:
+            errs.append(f"met NPC {n['id']} {n['name']} is missing from the bible")
+    for h in sorted(P["handoffs"].glob("handoff_*.json")):
+        for n in read_json(h).get("npcs_met", []):
+            e = next((x for x in r["npcs"] if x["id"] == n["id"]), None)
+            if e and (e["name"] != n["name"] or e["pronouns"] != n["pronouns"]):
+                errs.append(f"{h.name}: {n['id']} is {n['name']} ({n['pronouns']}) but the bible has {e['name']} ({e['pronouns']})")
+    for m in r["party_legacy"]["members"]:
+        if m.get("fallen"):
+            continue  # 0.2.8 M3: checked against state["fallen"], not the living sheet
+        c = next((x for x in state["party"] if x["id"] == m["id"]), None)
+        if not c or c["name"] != m["name"] or c["pronouns"] != m["pronouns"]:
+            errs.append(f"party member {m['name']}: does not match the final state sheet")
+    seen = {}
+    for n in r["names"]:
+        k = n["name"].lower()
+        if k in seen and seen[k] != n["kind"]:
+            errs.append(f"name {n['name']!r} is used for both a {seen[k]} and a {n['kind']}")
+        seen[k] = n["kind"]
+    def keys(x):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                yield k
+                yield from keys(v)
+        elif isinstance(x, list):
+            for v in x:
+                yield from keys(v)
+    if "secret" in set(keys(r)):
+        errs.append("a 'secret' field in the revealed layer: a canon entry was copied without removing it")
+    import json as _json  # 0.2.9 (N-R3-6): no sealed heading id anywhere in the revealed layer (the fallen and legacy text too)
+    for id_ in sorted(set(SEALED_ID.findall(_json.dumps(r)))):
+        errs.append(f"a sealed heading id ({id_}) is in the revealed layer (party legacy / fallen text?); rewrite it in story words")
+    leaks_ = revealed_leaks(b)
+    for l in leaks_:
+        errs.append(f"sealed lore appears in the revealed layer: '{l}'. Either the player learned it (add a `note --kind reveal`) or remove it")
+    if not r["factions"]:
+        warns.append("no factions recorded: add them with `lore_export.py note --kind faction` before a same-universe campaign")
+    if not r["party_legacy"]["author_notes"]:
+        warns.append("no legacy note: add what the world remembers with `note --kind legacy`")
+    cur = {"state_sha256": sha256_file(P["state"])}
+    if b["source"]["state_sha256"] != cur["state_sha256"]:
+        warns.append("the campaign state changed after this export; export again (a new numbered file is written)")
+    return errs, warns
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("start"); s.add_argument("--card", required=True)
-    b = sub.add_parser("begin"); b.add_argument("--kind", required=True); b.add_argument("--player", required=True)
-    b.add_argument("--opened", default=""); b.add_argument("--scene-end", action="store_true")
-    e = sub.add_parser("end"); g = e.add_mutually_exclusive_group(required=True)
-    g.add_argument("--dm"); g.add_argument("--dm-file")
-    e.add_argument("--opened", default=""); e.add_argument("--scene-end", action="store_true"); e.add_argument("--force", action="store_true")
-    e.add_argument("--travel", help='"A|B|foot|2" = route A to B, mode, hours travelled this turn'); e.add_argument("--partial", action="store_true")
-    e.add_argument("--continued", action="store_true", help="this turn finishes a leg begun on an earlier card or turn; hours = the hours left before this turn")
-    f = sub.add_parser("finish"); f.add_argument("--rating", type=int, required=True); f.add_argument("--reason", required=True)
-    f.add_argument("--reached-end", action="store_true")
+    e = sub.add_parser("export"); e.add_argument("--if-changed", action="store_true")
+    v = sub.add_parser("validate"); v.add_argument("--file")
+    n = sub.add_parser("note"); n.add_argument("--kind", required=True, choices=sorted(NOTE_KINDS)); n.add_argument("--name"); n.add_argument("--text")
+    n.add_argument("--npc"); n.add_argument("--fate", choices=sorted(FATES)); n.add_argument("--day", type=int)
     sub.add_parser("show")
     a = ap.parse_args(argv)
     root = campaign_root(a.root)
-    if a.cmd == "start":
-        rd, s0 = cmd_start(root, a.card)
-        print(f"run opened: {rd} (start state {s0['state'][:12]})")
-    elif a.cmd == "begin":
-        cmd_begin(root, a.kind, a.player, a.opened, a.scene_end)
-        print("turn open: let the sandbox DM answer, then run `end`")
-    elif a.cmd == "end":
-        dm = a.dm if a.dm is not None else Path(a.dm_file).read_text(encoding="utf-8")
-        try:
-            t = cmd_end(root, dm, a.travel, a.partial, a.opened, a.scene_end, a.force, a.continued)
-        except Rejected as ex:
-            print("REJECTED, nothing recorded (fix the DM's reply and run `end` again):")
-            for p_ in ex.problems:
-                print(f"  - {p_}")
-            return 3
-        print(f"turn {t['n']} recorded ({t['kind']}, {t['dm_words']} words, state {'changed' if t['state_before'] != t['state_after'] else 'unchanged'}"
-              f"{', CHANGED BETWEEN TURNS' if t['gap_before_turn'] else ''})")
-        if t["ops"]:
-            print("  state-changing commands this turn: " + "; ".join(t["ops"]))
-        if t["kind"] == "can_i" and t["state_before"] != t["state_after"]:
-            print("  WARNING: a can_i turn changed state; that fails question-not-commitment")
-        if t.get("forced_problems"):
-            print("  FORCED with problems (the scorer will fail them): " + "; ".join(t["forced_problems"]))
-    elif a.cmd == "finish":
-        rd = cmd_finish(root, a.rating, a.reason, a.reached_end)
-        print(f"transcript: {rd / 'transcript.json'}\nscore it: python3 qa_run.py --root {root} score --card {json.loads((rd / 'transcript.json').read_text())['run']['card']} "
-              f"--transcript {rd / 'transcript.json'}")
-    elif a.cmd == "show":
-        cur, rd = open_run(root)
-        d = load_turns(rd)
-        for t in d["turns"]:
-            print(f"turn {t['n']} {t['kind']}: {t['dm_words']} words, rolls {t['rolls_before']}->{t['rolls_after']}, "
-                  f"state {t['state_before'][:8]}->{t['state_after'][:8]}")
-        print("pending turn" if d.get("pending") else "no pending turn")
-    return 0
+    if a.cmd == "note":
+        if a.kind in ("faction", "place", "item") and not (a.name and a.text):
+            raise SystemExit(f"ERROR: --kind {a.kind} needs --name and --text")
+        if a.kind in ("legacy", "timeline", "sealed") and not a.text:
+            raise SystemExit(f"ERROR: --kind {a.kind} needs --text")
+        if a.kind in ("fate", "reveal"):
+            if not a.npc or not a.text or (a.kind == "fate" and not a.fate):
+                raise SystemExit(f"ERROR: --kind {a.kind} needs --npc, --text" + (" and --fate" if a.kind == "fate" else ""))
+        entry = {"at": now_iso(root), "kind": a.kind}
+        entry.update({k: v for k, v in {"name": a.name, "text": a.text, "npc": a.npc, "fate": a.fate, "day": a.day}.items() if v is not None})
+        from cb_common import append_jsonl
+        append_jsonl(export_dir(root) / "world_bible_notes.jsonl", entry)
+        print(f"noted ({a.kind}); run `export` again to include it"); return 0
+    if a.cmd == "export":
+        old = latest_bible(root)
+        b = build(root)
+        if a.if_changed and old:
+            ob = read_json(old)
+            if ob.get("source") == b["source"]:
+                print(f"unchanged since {old}; nothing written"); return 0
+        f = write_bible(root, b)
+        errs, warns = validate(root, f)
+        print(f"wrote {f} and {f.with_suffix('.md')}")
+        for w in warns: print(f"WARN: {w}")
+        for x in errs: print(f"PROBLEM: {x}")
+        return 1 if errs else 0
+    if a.cmd == "validate":
+        errs, warns = validate(root, a.file)
+        for w in warns: print(f"WARN: {w}")
+        for x in errs: print(f"PROBLEM: {x}")
+        print("world bible OK" if not errs else f"{len(errs)} problem(s)")
+        return 1 if errs else 0
+    if a.cmd == "show":
+        f = latest_bible(root)
+        if not f:
+            raise SystemExit("ERROR: no world bible; run export")
+        print(f.with_suffix(".md").read_text(encoding="utf-8")); return 0
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # CB-BUILDER-INTERVIEW
 
-Audience: builder · Version: 0.2.6
+Audience: builder · Version: 0.2.8
 Purpose: Builder phase 1. Ask Standard (15) or Custom (27) first, then the questions in batches, then read the style back. Reconcile mixed-genre touchstones before writing the plan.
 
 1. Ask ONLY the path question first: `interview.py path-question`. Standard = 15 questions, defaults for the rest. Custom = 27 questions (offer the 10 optional ones at the end; `--with-optional`).
@@ -13,3 +13,6 @@ Purpose: Builder phase 1. Ask Standard (15) or Custom (27) first, then the quest
 After the interview, talk to the player about logistics only, except the optional shape peek (CB-BUILDER-SHAPE-PEEK).
 8. `card_testing` (asked near `fight_pacing`, both paths): how each chapter is tested before a DM gets it. 1 full test (a sandbox playthrough and scorer; slower, more plan usage, best tone and fight-feel feedback), 2 quick check (DEFAULT; scripted checks only, about a minute), 3 none (only the integrity checks run). Say plainly that the full test uses more usage. It is stored as `card_testing` in settings.json and the player can change it any time: `card_check.py --root R set quick|full|none --by "<their words>"`.
 9. A campaign carried over from an earlier one (CB-BUILDER-NEW-CAMPAIGN) has `builder/carry/prefill.json`. Run `interview.py --root R prefill`, show every carried answer, let the player change any, ask only what is missing, and record with `--carried-ok` (unchanged carried answers are stored with source `carried`; record refuses until you have shown them).
+
+0.2.7: read-backs say the ratio in words (story-heavy, even split, fight-heavy). If `interview.py reconcile` names an unknown touchstone (a title after "like" or "such as" it does not know), ask its one-line question and save the answer as touchstone notes; never guess what a title is like. Boss stages come from the difficulty answer; there is no stage question.
+0.2.8: `party_build.py rebuild` works only after `campaign.py init` (step 7's last command); before init it prints "ERROR: no state.json". When the player picks brutal, say once: brutal is for experienced players; new players lose most brutal boss fights (round-2 playtests).

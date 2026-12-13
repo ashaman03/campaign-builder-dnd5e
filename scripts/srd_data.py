@@ -1,5 +1,5 @@
 """Rules data for sheet rebuilds and fight rescaling: D&D 5e 2014 (SRD 5.1 names and numbers).
-UNVERIFIED: typed in by the author, not diffed against the SRD text. `party_build.py` and `rescale.py` print this reminder.
+Monster stats: all checked against SRD 5.1 (owner, 2026-12-12; the 0.2.9 additions against the SRD 5.1 data the same day).
 Coverage is deliberately small: levels 1-5, classes Fighter (Champion), Rogue (Thief), Cleric (Life), Wizard (Evocation).
 Anything outside the tables is refused with a clear message, never guessed.
 """
@@ -117,16 +117,53 @@ SUBCLASS_FEATURES = {
                       ("Sculpt Spells", "When you cast an evocation spell, protect 1 + spell level creatures you can see from it.")]},
 }
 
-# SRD monsters used by fight rescaling: name -> data. `family` groups creatures that can stand in for each other without
+# Monsters used by fight rescaling: name -> data. `family` groups creatures that can stand in for each other without
 # changing the story; rescale_ok false means "different story" (intelligent, a boss, a changed element) and is never auto-picked.
+# `source`: "SRD 5.1" for every creature in this table (the free System Reference Document, CC-BY-4.0). Keep it that way:
+# add only SRD 5.1 creatures. Any creature NOT in this table can still be
+# rescaled by changing counts only (rescale.py), so every monster the card checker accepts has a path.
 MONSTERS = {
     "Wolf": {"cr": "1/4", "family": "wolves", "ac": 13, "hp": 11, "stat": "bite +4, 2d4+2, knock prone DC 11 STR; pack tactics", "rescale_ok": True},
     "Dire Wolf": {"cr": "1", "family": "wolves", "ac": 14, "hp": 37, "stat": "bite +5, 2d6+3, knock prone DC 13 STR; pack tactics", "rescale_ok": True},
     "Worg": {"cr": "1/2", "family": "wolves", "ac": 13, "hp": 26, "stat": "bite +5, 2d6+3, knock prone DC 13 STR", "rescale_ok": False},
     "Winter Wolf": {"cr": "3", "family": "wolves", "ac": 13, "hp": 75, "stat": "bite +6, 2d6+4, prone DC 14 STR; cold breath 4d8 DC 12 DEX (recharge 5-6)", "rescale_ok": False},
     "Awakened Shrub": {"cr": "0", "family": "awakened plants", "ac": 9, "hp": 10, "stat": "rake +1, 1d4-1, vulnerable to fire", "rescale_ok": True},
-    "Twig Blight": {"cr": "1/8", "family": "awakened plants", "ac": 13, "hp": 4, "stat": "claws +3, 1d4+1, vulnerable to fire", "rescale_ok": False},
-    "Vine Blight": {"cr": "1/2", "family": "awakened plants", "ac": 12, "hp": 26, "stat": "constrict +4, 2d6+2, grapple DC 12; entangle", "rescale_ok": False},
+    "Violet Fungus": {"cr": "1/4", "family": "awakened plants", "ac": 5, "hp": 18, "stat": "1d4 rotting touches per turn, +2, 1d8 necrotic, reach 10 ft; rooted in place; immune to blinded and frightened", "rescale_ok": False},
     "Awakened Tree": {"cr": "2", "family": "awakened plants", "ac": 13, "hp": 59, "stat": "slam +6, 3d6+4, vulnerable to fire", "rescale_ok": True},
     "Shambling Mound": {"cr": "5", "family": "awakened plants", "ac": 15, "hp": 136, "stat": "two slams +7, 2d8+4, engulf", "rescale_ok": False},
+    # 0.2.7 (playtest M3): common SRD undead, goblinoids, humanoids and others, so mid-campaign re-tuning covers them
+    # (confirmed against SRD 5.1 by the owner, 2026-12-12).
+    "Skeleton": {"cr": "1/4", "family": "undead", "ac": 13, "hp": 13, "stat": "shortsword +4, 1d6+2; shortbow +4, 1d6+2; vulnerable to bludgeoning", "rescale_ok": True},
+    "Zombie": {"cr": "1/4", "family": "undead", "ac": 8, "hp": 22, "stat": "slam +3, 1d6+1; Undead Fortitude", "rescale_ok": True},
+    "Ghoul": {"cr": "1", "family": "undead", "ac": 12, "hp": 22, "stat": "bite +2, 2d6+2; claws +4, 2d4+2, paralysed DC 10 CON (not elves or undead)", "rescale_ok": True},
+    "Ghast": {"cr": "2", "family": "undead", "ac": 13, "hp": 36, "stat": "bite +3, 2d8+3; claws +5, 2d6+3, paralysed DC 10 CON; stench DC 10 CON; turning defiance", "rescale_ok": False},
+    "Wight": {"cr": "3", "family": "undead", "ac": 14, "hp": 45, "stat": "two longsword +4, 1d8+2 or life drain +4, 1d6+2 necrotic; longbow +4, 1d8+2", "rescale_ok": False},
+    "Goblin": {"cr": "1/4", "family": "goblinoids", "ac": 15, "hp": 7, "stat": "scimitar +4, 1d6+2; shortbow +4, 1d6+2; Nimble Escape", "rescale_ok": True},
+    "Hobgoblin": {"cr": "1/2", "family": "goblinoids", "ac": 18, "hp": 11, "stat": "longsword +3, 1d8+1; longbow +3, 1d8+1; Martial Advantage +2d6 once per turn", "rescale_ok": True},
+    "Bugbear": {"cr": "1", "family": "goblinoids", "ac": 16, "hp": 27, "stat": "morningstar +4, 2d8+2; javelin +4, 2d6+2 melee / 1d6+2 ranged; Brute; Surprise Attack +2d6", "rescale_ok": True},
+    "Bandit": {"cr": "1/8", "family": "bandits", "ac": 12, "hp": 11, "stat": "scimitar +3, 1d6+1; light crossbow +3, 1d8+1", "rescale_ok": True},
+    "Thug": {"cr": "1/2", "family": "bandits", "ac": 11, "hp": 32, "stat": "two maces +4, 1d6+2; heavy crossbow +2, 1d10; pack tactics", "rescale_ok": True},
+    "Bandit Captain": {"cr": "2", "family": "bandits", "ac": 15, "hp": 65, "stat": "three attacks: two scimitar +5, 1d6+3 and dagger +5, 1d4+3; parry +2 AC", "rescale_ok": False},
+    "Cultist": {"cr": "1/8", "family": "cultists", "ac": 12, "hp": 9, "stat": "scimitar +3, 1d6+1; Dark Devotion", "rescale_ok": True},
+    "Cult Fanatic": {"cr": "2", "family": "cultists", "ac": 13, "hp": 33, "stat": "two daggers +4, 1d4+2; spells (DC 11): hold person, spiritual weapon, inflict wounds", "rescale_ok": False},
+    "Orc": {"cr": "1/2", "family": "orcs", "ac": 13, "hp": 15, "stat": "greataxe +5, 1d12+3; javelin +5, 1d6+3; Aggressive", "rescale_ok": True},
+    "Ogre": {"cr": "2", "family": "giants", "ac": 11, "hp": 59, "stat": "greatclub +6, 2d8+4; javelin +6, 2d6+4", "rescale_ok": False},
+    "Giant Crab": {"cr": "1/8", "family": "shore", "ac": 15, "hp": 13, "stat": "claw +3, 1d6+1, grappled DC 11", "rescale_ok": True},
+    # 0.2.9 (round-3 playtests): common low-CR creatures the crit check missed. Checked against the SRD 5.1 monster data
+    # (dnd5eapi.co 2014 SRD endpoint, 2026-12-12). A saving-throw rider is written after "then save" so the crit check never doubles it.
+    "Giant Rat": {"cr": "1/8", "family": "rats", "ac": 12, "hp": 7, "stat": "bite +4, 1d4+2 piercing; keen smell; pack tactics", "rescale_ok": True},
+    "Swarm of Rats": {"cr": "1/4", "family": "rats", "ac": 10, "hp": 24, "stat": "bites +2, 2d6 piercing (1d6 at half HP or less); resists bludgeoning, piercing and slashing; swarm", "rescale_ok": True},
+    "Kobold": {"cr": "1/8", "family": "kobolds", "ac": 12, "hp": 5, "stat": "dagger +4, 1d4+2 piercing; sling +4, 1d4+2 bludgeoning; pack tactics; sunlight sensitivity", "rescale_ok": True},
+    "Giant Wolf Spider": {"cr": "1/4", "family": "spiders", "ac": 13, "hp": 11, "stat": "bite +3, 1d6+1 piercing, then save DC 11 CON vs 2d6 poison (half on a success; brought to 0 HP by the poison: stable but poisoned and paralysed for 1 hour); spider climb; web walker", "rescale_ok": True},
+    "Giant Spider": {"cr": "1", "family": "spiders", "ac": 14, "hp": 26, "stat": "bite +5, 1d8+3 piercing, then save DC 11 CON vs 2d8 poison (half on a success; brought to 0 HP by the poison: stable but poisoned and paralysed for 1 hour); web +5 ranged, restrained, escape DC 12 STR; spider climb", "rescale_ok": True},
+    "Ettercap": {"cr": "2", "family": "spiders", "ac": 13, "hp": 44, "stat": "multiattack (bite and claws); bite +4, 1d8+2 piercing plus 1d8 poison, then save DC 11 CON or poisoned 1 minute; claws +4, 2d4+2 slashing; web +4 ranged, restrained, escape DC 11 STR", "rescale_ok": False},
+    "Specter": {"cr": "1", "family": "undead", "ac": 12, "hp": 22, "stat": "life drain +4, 3d6 necrotic, then save DC 10 CON or max HP reduced by the damage; incorporeal; resists nonmagical weapons; immune to necrotic and poison; sunlight sensitivity", "rescale_ok": False},
+    "Merrow": {"cr": "2", "family": "shore", "ac": 13, "hp": 45, "stat": "bite +6, 1d8+4 and claws +6, 2d4+4; harpoon +6, 2d6+4, pull 20 ft", "rescale_ok": False},
 }
+SOURCE_DEFAULT = "SRD 5.1"
+
+
+def source(name):
+    """'SRD 5.1' or 'Monster Manual' for a table creature; None for a creature not in the table."""
+    m = MONSTERS.get(name)
+    return None if m is None else m.get("source", SOURCE_DEFAULT)

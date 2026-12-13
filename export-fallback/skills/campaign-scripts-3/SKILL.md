@@ -1,8 +1,8 @@
 ---
 name: campaign-scripts-3
-description: Packed source of the Campaign Builder scripts, part 3 of 14. Use only on first run when the template import did not carry script files; the builder writes them to the box from here.
+description: Packed source of the Campaign Builder scripts, part 3 of 20. Use only on first run when the template import did not carry script files; the builder writes them to the box from here.
 ---
-# Campaign scripts, packed (Q2 fallback, part 3 of 14)
+# Campaign scripts, packed (Q2 fallback, part 3 of 20)
 
 Template-export fallback only. Use this ONLY if the template import did not bring the home's files (check:
 `ls $CB_HOME/scripts/campaign.py $CB_HOME/supplies/manifest.json`; `CB_HOME` defaults to `~/campaign-builder`). If the files
@@ -18,832 +18,514 @@ are there, do nothing. The normal install needs no skills at all.
 4. Run `python3 $CB_HOME/scripts/bootstrap.py check` (verifies scripts and supply sha256).
 5. Delete `$CB_HOME/skill_parts/` afterwards (it is a copy).
 
-<!-- FILE: scripts/difficulty.py sha256=671cdb6f2d04db41ac863ddf2ed881f1071eaa764a7869ac0ab2c17852c96f86 -->
+<!-- FILE: scripts/campaign.py sha256=d3f00d7cf01e5f9db199c37843ca8e77ffd4a296994002d7afa2c603493725d8 part=2/2 -->
 ~~~~~~python
-#!/usr/bin/env python3
-"""Fight difficulty (0.2.6, player request): the campaign's difficulty tier, settings.json "difficulty_tier".
-
-Interview question `difficulty_tier` (Standard and Custom): easy / normal / hard / brutal (default hard). Free-text synonyms map
-("deadly", "punishing", "lethal" -> brutal; "challenging", "tough" -> hard; "medium", "standard" -> normal; "casual", "gentle" -> easy).
-Each tier maps to DMG 2014 encounter bands (party size x per-character XP thresholds, group multiplier):
-
-  tier     regular fights        set pieces (sealed fight line "set_piece": true or "boss": true)
-  easy     Easy (Medium ok)      Medium or Hard
-  normal   Medium or Hard        Hard or Deadly
-  hard     Hard (Medium ok)      Deadly
-  brutal   Hard or Deadly        Deadly
-Tolerance: across the campaign at least half of the regular fights sit in the tier's main band (easy: Easy, normal: Medium,
-hard: Hard; brutal: Hard or Deadly). Winnable: no fight ever exceeds 1.3 x the Deadly threshold, a card with 2+ fights is never all
-Deadly, and every sealed fight lists its clever-play levers and a winnable path (plan_cards.py validate checks all of it).
-
-  difficulty.py --root R show
-  difficulty.py --root R set brutal --by "player's words"    (logged in shared/settings_log.jsonl)
-  difficulty.py parse "make it punishing"                    -> brutal
-"""
-import argparse
-import re
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cb_common import append_jsonl, atomic_write_json, campaign_root, now_iso, paths, read_json  # noqa: E402
-
-TIERS = {
-    "easy":   {"regular": ("easy", "medium"), "set_piece": ("medium", "hard"), "main": ("easy",)},
-    "normal": {"regular": ("medium", "hard"), "set_piece": ("hard", "deadly"), "main": ("medium",)},
-    "hard":   {"regular": ("medium", "hard"), "set_piece": ("deadly",), "main": ("hard",)},
-    "brutal": {"regular": ("hard", "deadly"), "set_piece": ("deadly",), "main": ("hard", "deadly")},
-}
-DEFAULT = "hard"
-DESCRIBE = {
-    "easy": "Easy fights (DMG Easy, some Medium); set pieces Medium or Hard",
-    "normal": "Normal fights (DMG Medium or Hard); set pieces Hard or Deadly",
-    "hard": "Hard fights (DMG Hard, some Medium); set pieces Deadly",
-    "brutal": "Brutal fights (DMG Hard or Deadly); set pieces Deadly, never over 1.3x Deadly; always winnable",
-}
-SYN = [  # checked in order; first match wins
-    ("brutal", r"brutal|deadly|punishing|lethal|merciless|savage|nightmare|very hard|extreme|insane|unforgiving|hardcore|\b4\b"),
-    ("easy", r"\beasy\b|casual|gentle|relaxed|forgiving|story mode|\blight\b|\blow\b|beginner|\b1\b"),
-    ("normal", r"normal|medium|standard|moderate|average|balanced|middle|\b2\b"),
-    ("hard", r"\bhard\b|challenging|tough|difficult|real challenge|\b3\b"),
-]
-NEG = re.compile(r"\b(not|no|never|don'?t|nothing|without|isn'?t)\b[^.,;]{0,20}$")
-
-
-def parse_tier(text):
-    """Map an answer to easy|normal|hard|brutal. Raises ValueError when unclear or when the only match is negated ('not brutal')."""
-    s = " ".join(str(text or "").lower().replace("’", "'").split())
-    if s in TIERS:
-        return s
-    hits = []
-    for tier, rx in SYN:
-        for m in re.finditer(rx, s):
-            if NEG.search(s[:m.start()]):
-                continue  # "not too brutal" does not pick brutal
-            hits.append((m.start(), tier))
-    tiers = {t for _, t in hits}
-    if len(tiers) == 1:
-        return tiers.pop()
-    if len(tiers) > 1:
-        raise ValueError(f"'{text}' names more than one difficulty ({', '.join(sorted(tiers))}); ask: easy, normal, hard or brutal?")
-    raise ValueError(f"could not read a difficulty (easy, normal, hard or brutal) from '{text}'; ask again")
-
-
-def get_tier(root):
-    """settings.json difficulty_tier; None for campaigns made before 0.2.6 (no tier check for them)."""
-    v = (read_json(Path(root) / "settings.json", {}) or {}).get("difficulty_tier")
-    return v if v in TIERS else None
-
-
-def is_set_piece(fight):
-    return bool(fight.get("set_piece") or fight.get("boss"))
-
-
-def allowed(tier, fight):
-    return TIERS[tier]["set_piece" if is_set_piece(fight) else "regular"]
-
-
-def set_tier(root, value, by):
-    t = parse_tier(value)
-    p = Path(root) / "settings.json"
-    s = read_json(p, {}) or {}
-    before = s.get("difficulty_tier")
-    s["difficulty_tier"] = t
-    atomic_write_json(p, s)
-    append_jsonl(paths(root)["shared"] / "settings_log.jsonl", {"at": now_iso(root), "key": "difficulty_tier", "before": before, "after": t, "by": by})
-    return before, t
-
-
-def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("show")
-    st = sub.add_parser("set"); st.add_argument("tier"); st.add_argument("--by", required=True)
-    pa = sub.add_parser("parse"); pa.add_argument("text")
-    a = ap.parse_args(argv)
-    try:
-        if a.cmd == "parse":
-            print(parse_tier(a.text)); return 0
-        root = campaign_root(a.root)
-        if a.cmd == "show":
-            t = get_tier(root)
-            print(f"difficulty_tier {t}: {DESCRIBE[t]}" if t else f"difficulty_tier not set (campaign made before 0.2.6): {DESCRIBE[DEFAULT]}")
-        else:
-            b, t = set_tier(root, a.tier, a.by)
-            print(f"difficulty_tier {b} -> {t}: {DESCRIBE[t]}. Cards already written keep their fights; re-check them with plan_cards.py validate.")
-    except ValueError as ex:
-        print(f"ERROR: {ex}", file=sys.stderr); return 2
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
-~~~~~~
-
-<!-- FILE: scripts/foreign_import.py sha256=2e0afa51cee20368ac76e704702228c42984a91374c080cd6907a4f6ae1c8b3e -->
-~~~~~~python
-#!/usr/bin/env python3
-"""Adapter: read a campaign this builder did NOT make (shaped like ~/campaigns/sample: canon.md with per-row Tag lines,
-npcs_index.json, state.json, map.md, lore.md, recap.md, sealed/ folder) READ-ONLY and produce the same world bible the builder's own
-campaigns export (revealed canon vs sealed lore), plus an import report of what could and could not be mapped.
-
-  foreign_import.py report --source SRC --out DIR     writes DIR/import_report.md (COUNTS ONLY, no sealed text) and
-                                                       DIR/world_bible.json (both layers: builder side only). Nothing is written under SRC.
-  foreign_import.py bible  --source SRC --out DIR     same files; use this when the bible will feed lore_import.py
-  foreign_import.py validate --bible FILE              internal checks (pronouns/gender, fates, no secret key, no sealed text in the revealed layer)
-
-Mapping (nothing is guessed; what does not fit is counted under 'unmapped' in the report):
-  canon.md rows '### NPC-nnn Name' / PLC- / FAC- / FCT- with a '- Tag:' line: Tag starting PLAYER-SAFE -> revealed; any other tag
-    (GM-ONLY, GM-ONLY until met / found / named) -> sealed. 'Timeline (short)' lines '- Day N (PLAYER-SAFE|GM-ONLY): text' likewise.
-  npcs_index.json: pronoun, alive, place and what the party knows, matched to NPC rows by canon_id (or name). Index entries with no
-    PLAYER-SAFE canon row are NOT revealed; they go to the sealed layer as unmet.
-  state.json: party names/levels/classes, items (notable ones), location and day, open threads. Read-only.
-  sealed/*.md, plan-like arc files: sealed layer (count and file count only in the report).
-  map.md mile matrix and lore.md headings: revealed (places and setting). recap.md: revealed.
-Files named *.bak*, archive/, tests/, drafts/, kim_requests/, rolllog.jsonl, state_archive.json, *.py are never read.
-"""
-import argparse
-import json
-import re
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cb_common import atomic_write_json, atomic_write_text, now_iso  # noqa: E402
-import lore_export as LE  # noqa: E402
-
-ROW = re.compile(r"^### ((?:NPC|PLC|FAC|FCT)-\d+)\s*(.*?)\s*$")
-TAG = re.compile(r"^- Tag:\s*(.*)$")
-FIELD = re.compile(r"^- (Notes|Role|Truth[^:]*|[A-Z][A-Za-z ]{1,24}):\s*(.*)$")
-TL = re.compile(r"^- Day (\d+) \(([^)]*)\):\s*(.*)$")
-PRON = [(re.compile(r"\bhe/him\b", re.I), "he/him", "male"), (re.compile(r"\bshe/her\b", re.I), "she/her", "female"),
-        (re.compile(r"\bthey/them\b", re.I), "they/them", "nonbinary")]
-
-
-def read(p):
-    return Path(p).read_text(encoding="utf-8", errors="replace") if Path(p).is_file() else ""
-
-
-def parse_canon(text):
-    """-> rows [{id, kind, name, safe, tag, fields, text}], timeline [{day, safe, text}]"""
-    rows, tl, cur, sec = [], [], None, ""
-    for line in text.splitlines():
-        m2 = re.match(r"^## (.*)$", line)
-        if m2:
-            sec = m2.group(1).strip(); cur = None
-            continue
-        m = ROW.match(line)
-        if m and not sec.startswith("Timeline"):
-            rid, rest = m.group(1), m.group(2)
-            name = re.sub(r"\s*\((?:GM-ONLY|PLAYER-SAFE)[^)]*\)\s*$", "", rest).strip()
-            cur = {"id": rid, "kind": rid.split("-")[0], "name": name, "header_note": rest[len(name):].strip(), "safe": None, "tag": "", "fields": {}, "section": sec}
-            rows.append(cur)
-            continue
-        if cur is not None:
-            t = TAG.match(line)
-            if t:
-                cur["tag"] = t.group(1).strip(); cur["safe"] = cur["tag"].upper().startswith("PLAYER-SAFE") and "GM-ONLY" not in cur["header_note"].upper()
+            last_start = loc_.get("last_long_rest_start")
+            if last_start is not None and loc_["clock_hours"] < last_start + 24:
+                wait = last_start + 24 - loc_["clock_hours"]
+                when_ = loc_["hour"] + wait
+                append_jsonl(P["shared"] / "rest_refusals.jsonl", {"at": now_iso(root), "clock_hours": loc_["clock_hours"], "wait": wait})  # 0.2.8 M5
+                raise SystemExit(f"ERROR: only one long rest per 24 hours (5e); the last one began {loc_['clock_hours'] - last_start:g} h ago. "
+                                 f"A long rest is possible in {wait:g} h (Day {loc_['day'] + int(when_ // 24)}, {time_label(when_)}); a short rest (1 h) is allowed now.\n"
+                                 f"Player line (0.2.8 m25): \"You're not rested enough for a full night's sleep yet; you can catch an hour's breather now, "
+                                 f"or keep going until {time_label(when_)}.\" Narrate no overnight, dawn or healing: the clock did not move")
+            hours = 8
+            if a.until is not None:
+                hours = (a.until - loc_["hour"]) % 24
+                if hours < 8:
+                    raise SystemExit("ERROR: --until must leave at least 8 h of rest")
+            loc_["prev_long_rest_start"] = loc_.get("last_long_rest_start")  # 0.2.8 m24: clock-back can restore it
+            loc_["last_long_rest_start"] = loc_["clock_hours"]
+            rest_warn = "" if (loc_["hour"] >= 17 or loc_["hour"] < 5) else (  # 0.2.8 m23
+                f" WARNING: a long rest starting at {time_label(loc_['hour'])} skips the rest of the day; check the card for a scene due "
+                "before night (a raid at dusk) and say in narration why they sleep now")
+        dead_skipped = []
+        for c in new["party"]:
+            if is_dead(c):
+                dead_skipped.append(c["name"])  # the dead do not heal or recover on a rest
                 continue
-            f = FIELD.match(line)
-            if f:
-                cur["fields"][f.group(1)] = f.group(2).strip()
-        if sec.startswith("Timeline"):
-            tm = TL.match(line)
-            if tm:
-                tl.append({"day": int(tm.group(1)), "safe": tm.group(2).upper().startswith("PLAYER-SAFE"), "text": tm.group(3).strip()})
-    return rows, tl
-
-
-def pronoun_of(txt):
-    for rx, p, g in PRON:
-        if rx.search(txt or ""):
-            return p, g
-    return None, None
-
-
-def clean_name(n):
-    return re.sub(r"\s*\(.*?\)\s*", " ", n).strip()
-
-
-def build(src):
-    src = Path(src)
-    canon_text = read(src / "canon.md")
-    rows, tl = parse_canon(canon_text)
-    idx = {}
-    try:
-        idx = json.loads(read(src / "npcs_index.json") or "{}")
-    except json.JSONDecodeError:
-        idx = {}
-    by_cid = {v.get("canon_id"): v for v in idx.values() if isinstance(v, dict) and v.get("canon_id")}
-    by_name = {k.lower(): v for k, v in idx.items()}
-    state = {}
-    try:
-        state = json.loads(read(src / "state.json") or "{}")
-    except json.JSONDecodeError:
-        pass
-    party_names = {str(c.get("name")).lower() for c in (state.get("party") or []) if isinstance(c, dict)}
-    un = {"npc_no_pronoun": [], "npc_untagged": [], "rows_untagged": [], "files_not_read": []}
-    npcs, unmet, places, factions, facts, sealed_rows = [], [], [], [], [], []
-    for r in rows:
-        if r["safe"] is None:
-            un["rows_untagged"].append(r["id"]); continue
-        text = " ".join(v for v in r["fields"].values())
-        if r["kind"] == "NPC" and clean_name(r["name"]).lower() in party_names:
-            continue  # the party's own rows (NPC-001..004 style) are the party, not NPCs
-        if r["kind"] == "NPC":
-            ix = by_cid.get(r["id"]) or by_name.get(clean_name(r["name"]).lower()) or {}
-            pr, g = pronoun_of(text)
-            if not pr and ix.get("pronoun"):
-                pr = {"he": "he/him", "she": "she/her", "they": "they/them"}.get(ix["pronoun"])
-                g = {"he/him": "male", "she/her": "female", "they/them": "nonbinary"}.get(pr)
-            if not r["safe"]:
-                sealed_rows.append({"id": r["id"], "kind": "NPC", "name": r["name"], "tag": r["tag"].split("(")[0].strip(), "text": text})
-                unmet.append({"id": r["id"], "name": r["name"], "pronouns": pr, "gender": g, "role": r["fields"].get("Role")})
-                continue
-            if not pr:
-                un["npc_no_pronoun"].append(r["id"])
-            alive = ix.get("alive")
-            fate = "alive" if alive is True else "dead" if alive is False else "unknown"
-            npcs.append({"id": r["id"], "name": clean_name(r["name"]), "gender": g, "pronouns": pr, "role": r["fields"].get("Role") or ix.get("title") or "",
-                         "fate": fate, "location": ix.get("place"), "relationship_to_party": ix.get("known") or r["fields"].get("Notes", ""),
-                         "last_seen_day": None})
-        elif r["kind"] == "PLC":
-            (places if r["safe"] else sealed_rows).append({"name": clean_name(r["name"]), "region": None, "known_from": "canon.md", "text": r["fields"].get("Notes", "")}
-                                                          if r["safe"] else {"id": r["id"], "kind": "PLC", "name": r["name"], "tag": r["tag"], "text": text})
-        elif r["kind"] == "FAC":
-            (factions if r["safe"] else sealed_rows).append({"name": clean_name(r["name"]), "state_at_end": r["fields"].get("Notes", "")}
-                                                            if r["safe"] else {"id": r["id"], "kind": "FAC", "name": r["name"], "tag": r["tag"], "text": text})
+            for f in c["limited_use"]:
+                if f["recharge"] == "short" or a.kind == "long":
+                    f["uses"] = f["max"]
+            if a.kind == "long":
+                if c["hp"].get("drained"):  # 0.2.8 M1: a long rest ends life drain (5e: the reduction lasts until a long rest)
+                    c["hp"]["max"] += c["hp"].pop("drained")
+                c["hp"]["cur"] = c["hp"]["max"]; c["hp"]["temp"] = 0
+                c["conditions"] = [x for x in c.get("conditions", []) if x != "stable"]
+                for sl in (c.get("spell_slots") or {}).values():
+                    sl["used"] = 0
+                hd_ = c.get("hit_dice")
+                if hd_:  # 5e: a long rest restores half your total Hit Dice (minimum 1)
+                    hd_["cur"] = min(hd_["max"], hd_["cur"] + max(1, hd_["max"] // 2))
+                c["conditions"] = [x for x in c["conditions"] if not x.startswith("exhaustion:")] + \
+                    [f"exhaustion:{int(x.split(':')[1]) - 1}" for x in c["conditions"]
+                     if x.startswith("exhaustion:") and int(x.split(":")[1]) > 1]
+        advance_clock(new, hours)
+        msg = f"{a.kind} rest done" + (f" (dead, unchanged: {', '.join(dead_skipped)})" if dead_skipped else "")
+        if a.kind == "long" and rest_warn:
+            msg += "." + rest_warn
+        msg += f"; {'they wake' if a.kind == 'long' else 'the rest ends'} Day {new['location']['day']} at {int(new['location']['hour']):02d}:{int(round((new['location']['hour'] % 1) * 60)):02d} ({new['location']['time']})"
+        if a.kind == "short":
+            msg += ". Spend Hit Dice: roll NdX+CONxN with dice.py, then: campaign.py hd CHAR --roll R-NNNN"
+    elif a.cmd == "levelup":
+        c = st.char(new, a.char)
+        msg = level_up(c, a, root)
+    elif a.cmd == "hd":
+        c = st.char(new, a.char)
+        if is_dead(c):
+            raise SystemExit(f"ERROR: {c['name']} is dead")
+        hd_ = ensure_hit_dice(c)
+        rolls = read_jsonl(paths(root)["rolllog"])
+        e = next((x for x in rolls if x["id"] == a.roll), None)
+        if e is None:
+            raise SystemExit(f"ERROR: {a.roll} is not in the roll log; roll the Hit Dice with dice.py first")
+        used = new.setdefault("hd_rolls_used", [])
+        if a.roll in used:
+            raise SystemExit(f"ERROR: {a.roll} was already spent")
+        mm = __import__("re").fullmatch(r"(\d+)d(\d+)([+-]\d+)?", e["notation"].replace(" ", ""))
+        if not mm or f"d{mm.group(2)}" != hd_["die"]:
+            raise SystemExit(f"ERROR: {a.roll} ({e['notation']}) is not a {hd_['die']} Hit Dice roll (write it as N{hd_['die']}+CONxN)")
+        n_ = int(mm.group(1))
+        if n_ > hd_["cur"]:
+            raise SystemExit(f"ERROR: {c['name']} has only {hd_['cur']} Hit Dice left ({hd_['cur']}/{hd_['max']} {hd_['die']})")
+        if c["hp"]["cur"] >= c["hp"]["max"]:  # 0.2.9 (m17): refuse, the die would heal nothing
+            raise SystemExit(f"ERROR: {c['name']} is at full HP ({c['hp']['cur']}/{c['hp']['max']}); no Hit Die was spent. Void the roll: dice.py void {a.roll} --reason 'full HP'")
+        full_ = False
+        hd_["cur"] -= n_
+        used.append(a.roll)
+        heal = max(0, e["total"])
+        c["hp"]["cur"] = min(c["hp"]["max"], c["hp"]["cur"] + heal)
+        msg = f"{c['name']} spent {n_} Hit {'Die' if n_ == 1 else 'Dice'} ({a.roll} = {e['total']}): HP {c['hp']['cur']}/{c['hp']['max']}; Hit Dice {hd_['cur']}/{hd_['max']} {hd_['die']}"
+        if full_:
+            msg += f". WARNING: {c['name']} was already at full HP, so this Hit Die healed nothing (check before spending)"
+    elif a.cmd == "pc-retire":
+        c = st.char(new, a.char)
+        if SEALED_ID_RE.search(a.reason):  # 0.2.9 (N-R3-6): the reason goes into the world bible; no DM-side ids
+            raise SystemExit(f"ERROR: --reason names a sealed heading id ({SEALED_ID_RE.search(a.reason).group(0)}); say what happened in story words "
+                             "(\"killed by the ogre chief at the kiln\")")
+        new["party"] = [x for x in new["party"] if x["id"] != c["id"]]
+        if not new["party"]:
+            raise SystemExit("ERROR: that would leave no party; a party wipe follows CB-DM-DEATH-AND-RETCON (campaign end or a new party), not pc-retire")
+        new.setdefault("fallen", []).append({"id": c["id"], "name": c["name"], "dead": is_dead(c), "reason": a.reason,
+                                             "day": new["location"]["day"], "sheet": c})
+        msg = f"{c['name']} left the party ({a.reason}); the sheet is kept under 'fallen'. Gear stays with the body unless item-add moves it"
+        try:  # 0.2.12 (N-R4-5): the DM sees the undersized warning at once, not only at the handoff
+            from plan_cards import party_slots as _slots
+            alive_ = sum(1 for x in new["party"] if not is_dead(x))
+            if alive_ < _slots(new):
+                msg += (f"\nWARNING: the party is undersized ({alive_} of {_slots(new)} PCs). Offer recruit (pc-add) or resurrection services once, "
+                        "in character, or let them continue as is (CB-DM-DEATH-AND-RETCON)")
+        except Exception:  # noqa: BLE001
+            pass
+    elif a.cmd == "pc-add":
+        d = read_json(a.sheet)
+        sheet = (d.get("party") or [d])[0] if isinstance(d, dict) else None
+        if not sheet or "id" not in sheet:
+            raise SystemExit("ERROR: --sheet must hold one party_build sheet")
+        if any(x["id"] == sheet["id"] for x in new["party"]):
+            raise SystemExit(f"ERROR: {sheet['id']} is already in the party")
+        lv_ = sorted(x.get("level", 0) for x in new["party"] if not is_dead(x))
+        if lv_ and sheet.get("level") not in lv_:
+            raise SystemExit(f"ERROR: a replacement joins at the party's level ({lv_[-1]}); this sheet is level {sheet.get('level')}")
+        from name_check import check_name  # noqa
+        canon_ = read_json(P["canon"] / "npc_registry.json", {"npcs": []}) or {"npcs": []}
+        probs = check_name(sheet["name"], [x["name"] for x in new["party"]] + [f_["name"] for f_ in new.get("fallen", [])]  # 0.2.8 m12
+                           + [n_["name"] for n_ in st.npcs()] + [n_["name"] for n_ in canon_.get("npcs", [])])
+        if probs:
+            raise SystemExit("ERROR: name refused: " + "; ".join(probs))
+        ensure_hit_dice(sheet)
+        from plan_cards import party_slots as _slots  # 0.2.12 (N-R4-1): fix the slot count BEFORE the sheet joins (pre-0.2.12 states)
+        new["party_slots"] = _slots(new)
+        new["party"].append(sheet)
+        new.setdefault("pc_adds", []).append({"id": sheet["id"], "name": sheet["name"], "reason": a.reason, "day": new["location"]["day"]})
+        msg = f"{sheet['name']} joined the party ({a.reason})"
+        living_ = sum(1 for x in new["party"] if not is_dead(x))
+        if living_ > new["party_slots"]:
+            msg += f". NOTE: {living_} living PCs, more than the {new['party_slots']} the cards were built for (fights are checked for {living_})"
+    elif a.cmd == "hp-max-reduce":  # 0.2.8 M1: life drain (Wight, Specter...): max HP drops until a long rest
+        c = st.char(new, a.char)
+        if a.amount <= 0:
+            raise SystemExit("ERROR: give the max HP lost as a positive number (the necrotic damage dealt)")
+        if is_dead(c):
+            raise SystemExit(f"ERROR: {c['name']} is dead")
+        lost = min(a.amount, c["hp"]["max"])
+        c["hp"]["max"] -= lost
+        c["hp"]["drained"] = c["hp"].get("drained", 0) + lost
+        c["hp"]["cur"] = min(c["hp"]["cur"], c["hp"]["max"])
+        msg = f"{c['name']} max HP {c['hp']['max'] + c['hp']['drained']} -> {c['hp']['max']} ({a.source}); HP {c['hp']['cur']}/{c['hp']['max']}"
+        if c["hp"]["max"] == 0:  # 5e: a creature whose HP maximum drops to 0 dies
+            c.setdefault("conditions", []).append("dead")
+            msg += ". DEAD: HP maximum reduced to 0 (5e life drain)"
         else:
-            if r["safe"]:
-                facts.append({"id": r["id"], "title": r["name"], "text": r["fields"].get("Notes", "")})
+            msg += "; restored on a long rest"
+    elif a.cmd == "stabilize":  # 0.2.8 m22
+        c = st.char(new, a.char)
+        if is_dead(c):
+            raise SystemExit(f"ERROR: {c['name']} is dead; stabilizing does not apply")
+        if c["hp"]["cur"] > 0:
+            raise SystemExit(f"ERROR: {c['name']} is at {c['hp']['cur']} HP, not 0; only a PC at 0 HP is stabilized")
+        if not (a.roll or a.by):
+            raise SystemExit("ERROR: say how: --roll R-NNNN (third death save success / Medicine check) or --by 'Spare the Dying'")
+        if a.roll:
+            e_ = next((x for x in read_jsonl(paths(root)["rolllog"]) if x["id"] == a.roll), None)
+            if e_ is None:
+                raise SystemExit(f"ERROR: {a.roll} is not in the roll log")
+            lab_ = str(e_.get("label", ""))
+            mine_ = (str(e_.get("who") or "").lower() in (c["id"].lower(), c["name"].lower())
+                     or re.search(rf"\b({re.escape(c['name'].split()[0])}|{re.escape(c['id'])})\b", lab_, re.I))
+            if not re.search(r"death save|medicine", lab_, re.I) or not mine_:  # 0.2.9 (m22): the right kind of roll, for this PC
+                raise SystemExit(f"ERROR: {a.roll} ('{lab_}') is not a death save or Medicine check for {c['name']}; "
+                                 "roll it with a label like 'death save Ines' or 'Medicine to stabilize Ines'")
+        if "stable" in c.setdefault("conditions", []):
+            raise SystemExit(f"ERROR: {c['name']} is already stable")
+        c["conditions"].append("stable")
+        c.pop("death_saves", None)
+        msg = f"{c['name']} is stable at 0 HP ({a.by or a.roll}); unconscious, no more death saves; regains 1 HP after 1d4 hours (roll it) or on healing"
+    elif a.cmd == "death-save":  # 0.2.9 (normal N12): death saves live in state, never in the DM's memory
+        c = st.char(new, a.char)
+        if is_dead(c):
+            raise SystemExit(f"ERROR: {c['name']} is dead")
+        if c["hp"]["cur"] > 0:
+            raise SystemExit(f"ERROR: {c['name']} is at {c['hp']['cur']} HP; death saves are only at 0 HP")
+        if "stable" in [str(x).lower() for x in c.get("conditions", [])]:
+            raise SystemExit(f"ERROR: {c['name']} is stable; no death saves")
+        e_ = next((x for x in read_jsonl(paths(root)["rolllog"]) if x["id"] == a.roll), None)
+        if e_ is None or e_.get("natural") is None:
+            raise SystemExit(f"ERROR: {a.roll} is not a d20 roll in the roll log (roll 1d20 with a 'death save {c['name'].split()[0]}' label)")
+        used_ = new.setdefault("death_save_rolls", [])
+        if a.roll in used_:
+            raise SystemExit(f"ERROR: {a.roll} was already counted")
+        used_.append(a.roll)
+        nat = int(e_["natural"]); ds = c.setdefault("death_saves", {"success": 0, "fail": 0})
+        if nat == 20:
+            c["hp"]["cur"] = 1; c.pop("death_saves", None)
+            c["conditions"] = [x for x in c.get("conditions", []) if x not in ("unconscious", "stable")]
+            msg = f"{c['name']} rolls a natural 20 ({a.roll}): back up with 1 HP"
+        else:
+            if nat == 1:
+                ds["fail"] = min(3, ds["fail"] + 2)
+            elif e_["total"] >= 10:
+                ds["success"] += 1
             else:
-                sealed_rows.append({"id": r["id"], "kind": "FCT", "name": r["name"], "tag": r["tag"], "text": text})
-    # index entries with no PLAYER-SAFE canon row are not revealed
-    safe_cids = {n["id"] for n in npcs}
-    for k, v in idx.items():
-        if isinstance(v, dict) and v.get("canon_id") not in safe_cids and clean_name(k).lower() not in {n["name"].lower() for n in npcs}:
-            un["npc_untagged"].append(v.get("canon_id") or k)
-            unmet.append({"id": v.get("canon_id") or k, "name": k, "pronouns": None, "gender": None, "role": v.get("title"),
-                          "index_known": v.get("known")})
-    ride = ""
-    mm = read(src / "map.md")
-    m = re.search(r"^## Mile matrix.*?$(.*?)(?=^## |\Z)", mm, re.M | re.S)
-    if m:
-        ride = m.group(0).strip()
-    lore = read(src / "lore.md")
-    lore_heads = re.findall(r"^## (.+)$", lore, re.M)
-    safe_tl = [t for t in tl if t["safe"]]
-    timeline = [{"chapter": "canon", "title": "canon timeline (short)", "day_at_end": max([t["day"] for t in safe_tl], default=None),
-                 "events": [f"Day {t['day']}: {t['text']}" for t in safe_tl]}] if safe_tl else []
-    sealed_tl = [f"Day {t['day']}: {t['text']}" for t in tl if not t["safe"]]
-    party = state.get("party") or []
-    members = []
-    for c in party:
-        if not isinstance(c, dict) or not c.get("name"):
-            continue
-        members.append({"id": str(c["name"]).lower(), "name": c["name"], "pronouns": None, "class": c.get("current_class") or c.get("class") or "",
-                        "level": c.get("level"), "fate": "alive"})
-    rules_txt = read(src / "RULES.md")
-    lock = re.search(r"((?:[A-Z][a-z]+(?:, | and )?)+) are (?:ALL|all) \*\*(he/him|she/her|they/them)\*\*", rules_txt)
-    locked = []
-    if lock:
-        locked = [n for n in re.findall(r"[A-Z][a-z]+", lock.group(1))]
-        for mbr in members:
-            if mbr["name"] in locked:
-                mbr["pronouns"] = lock.group(2)
-    items = []
-    for it in (state.get("items") or []):
-        if isinstance(it, dict) and it.get("rarity") in ("legendary", "very rare", "artifact") and it.get("name"):
-            items.append({"name": it["name"], "holder": it.get("owner") or "unknown", "status": f"{it.get('rarity')}, carried"})
-    threads = [{"id": str(t.get("id", i)), "text": t.get("text") or str(t), "type": t.get("type")} for i, t in enumerate(state.get("open_threads") or []) if isinstance(t, (dict, str)) and (isinstance(t, str) or t.get("text"))]
-    loc = {"region": None, "place": state.get("location"), "day": state.get("today")}
-    sealed_files = []
-    sd = src / "sealed"
-    if sd.is_dir():
-        for f in sorted(sd.glob("*.md")):
-            if ".bak" in f.name:
-                continue
-            sealed_files.append({"card": "foreign", "id": f.stem, "text": f.read_text(encoding="utf-8", errors="replace")})
-    recap = read(src / "recap.md").strip()
-    names = [{"name": n["name"], "kind": "npc"} for n in npcs] + [{"name": p["name"], "kind": "place"} for p in places] + \
-            [{"name": f["name"], "kind": "faction"} for f in factions] + [{"name": m["name"], "kind": "party"} for m in members]
-    safe_text = " ".join(" ".join(r["fields"].values()) + " " + r["name"] for r in rows if r["safe"]) + " " + " ".join(t["text"] for t in tl if t["safe"])
-    exempt = sorted({LE.shash(x) for x in LE.shingles(safe_text)})
-    sealed = {"exempt_shingles": exempt, "npc_secrets": [], "unmet_npcs": unmet, "arc": "", "sealed_sections": sealed_files + [{"card": "canon", "id": r["id"], "text": r["text"]} for r in sealed_rows if r["text"]] +
-              ([{"card": "canon", "id": "timeline-gm", "text": "\n".join(sealed_tl)}] if sealed_tl else []),
-              "author_notes": [], "rule": "builder (author) side only: never into a DM kit, a DM folder or any player-facing text unless the new campaign's cards reveal it in play"}
-    # safe by default: anything in the revealed layer that shares a 7-word run with sealed-only text is held back for author review
-    quarantined = []
-    ride_found = bool(ride)
-    def held(where, ident, text):
-        if text and LE.leaks(text, sealed):
-            quarantined.append({"where": where, "id": ident, "text": text}); return True
-        return False
-    for n in npcs:
-        if held("npc.relationship", n["id"], n.get("relationship_to_party")):
-            n["relationship_to_party"] = "(held back for author review)"
-        for fld in ("role", "location"):
-            if held(f"npc.{fld}", n["id"], n.get(fld)):
-                n[fld] = ""
-    facts[:] = [f for f in facts if not held("canon_fact", f["id"], f["text"])]
-    for t in timeline:
-        t["events"] = [e for e in t["events"] if not held("timeline", t["chapter"], e)]
-    if held("ride_time_chart", "map.md", ride):
-        ride = ""
-    sealed["quarantined"] = quarantined
-    bible = {"schema": LE.SCHEMA, "campaign_id": src.name, "foreign": True, "exported_at": now_iso(), "layers": ["revealed", "sealed"],
-             "source": {"folder": str(src), "canon_md_sha256": LE.hashlib.sha256(canon_text.encode()).hexdigest(), "read_only": True},
-             "revealed": {"setting": {"lore_sections": lore_heads}, "premise_player_safe": "", "end": loc, "places": places, "ride_time_chart": ride,
-                          "factions": factions, "npcs": npcs, "timeline": timeline, "items": items,
-                          "party_legacy": {"members": members, "remembered_for": [], "author_notes": [], "locked_pronouns": locked},
-                          "open_threads": threads, "names": names, "recaps": [{"file": "recap.md", "text": recap}] if recap else [],
-                          "canon_facts": facts},
-             "sealed": sealed}
-    stats = {"npcs_revealed": len(npcs), "npcs_sealed_or_unmet": len(unmet), "places_revealed": len(places), "factions_revealed": len(factions),
-             "facts_revealed": len(facts), "timeline_events_revealed": len(safe_tl), "timeline_events_sealed": len(sealed_tl),
-             "canon_rows_sealed_other": sum(1 for r in sealed_rows if r["kind"] != "NPC"), "sealed_files": len(sealed_files),
-             "party_members": len(members), "party_pronouns_from_rules": sum(1 for m_ in members if m_["pronouns"]), "items_revealed": len(items),
-             "open_threads": len(threads), "ride_time_chart_found": ride_found, "recap_found": bool(recap), "lore_sections": len(lore_heads),
-             "quarantined_for_review": len(quarantined),
-             "unmapped": {k: len(v) for k, v in un.items() if k != "files_not_read"}}
-    return bible, stats, un
-
-
-def validate_bible(b):
-    """Internal checks that need no campaign folder: pronouns/gender, fates, keys, and sealed text inside the revealed layer."""
-    errs, warns = [], []
-    r = b["revealed"]
-    for e in r["npcs"]:
-        if e.get("gender") in ("male", "female") and e.get("pronouns") not in ({"male": {"he/him"}, "female": {"she/her"}}[e["gender"]]):
-            errs.append(f"{e['id']} {e['name']}: pronouns {e.get('pronouns')} vs gender {e.get('gender')}")
-        if e["fate"] not in LE.FATES | {"unknown"}:
-            errs.append(f"{e['id']}: bad fate {e['fate']}")
-    ids = [e["id"] for e in r["npcs"]]
-    if len(ids) != len(set(ids)):
-        errs.append("duplicate NPC ids")
-    seen = {}
-    for n in r["names"]:
-        k = n["name"].lower()
-        if k in seen and seen[k] != n["kind"]:
-            errs.append(f"name {n['name']!r} used as both {seen[k]} and {n['kind']}")
-        seen[k] = n["kind"]
-    def keys(x):
-        if isinstance(x, dict):
-            for k, v in x.items():
-                yield k; yield from keys(v)
-        elif isinstance(x, list):
-            for v in x:
-                yield from keys(v)
-    if "secret" in set(keys(r)):
-        errs.append("a 'secret' field in the revealed layer")
-    for l in LE.revealed_leaks(b):
-        errs.append(f"sealed text inside the revealed layer: '{l[:40]}...'")
-    if not r["npcs"]:
-        warns.append("no revealed NPCs mapped")
-    nop = [e["id"] for e in r["npcs"] if not e.get("pronouns")]
-    if nop:
-        warns.append(f"{len(nop)} revealed NPC(s) with no pronoun in the files: they are written by name only until the author sets one")
-    return errs, warns
-
-
-def report_md(src, stats, errs, warns, un):
-    u = stats["unmapped"]
-    L = ["# Foreign campaign import report (counts only; no sealed content)", "", f"Source: {src} (read-only; nothing was written there)", "",
-         "## Mapped to revealed canon",
-         f"- NPCs: {stats['npcs_revealed']}", f"- Places: {stats['places_revealed']}", f"- Factions: {stats['factions_revealed']}",
-         f"- Canon facts: {stats['facts_revealed']}", f"- Timeline events: {stats['timeline_events_revealed']}",
-         f"- Party members: {stats['party_members']} (pronouns found in the rules for {stats['party_pronouns_from_rules']})",
-         f"- Notable items: {stats['items_revealed']}", f"- Open threads: {stats['open_threads']}", f"- Lore sections (headings): {stats['lore_sections']}",
-         f"- Ride-time/mile chart found: {stats['ride_time_chart_found']}; recap found: {stats['recap_found']}", "",
-         "## Kept on the sealed (builder) side",
-         f"- NPCs not yet met or GM-only: {stats['npcs_sealed_or_unmet']}", f"- Other GM-only canon rows: {stats['canon_rows_sealed_other']}",
-         f"- Timeline events tagged GM-ONLY: {stats['timeline_events_sealed']}", f"- Files in sealed/: {stats['sealed_files']}", "",
-         "## Unmapped (needs a human decision; not guessed)",
-         f"- Revealed NPCs with no pronoun in the files: {u['npc_no_pronoun']}",
-         f"- Revealed items held back because they overlap sealed-only text (author review): {stats['quarantined_for_review']}",
-         f"- Canon rows with no Tag line: {u['rows_untagged']}", f"- NPC index entries with no PLAYER-SAFE canon row (treated as sealed): {u['npc_untagged']}",
-         "- Factions have no end-of-campaign state unless the FAC row has Notes; party sheets are not converted (they use another sheet format), only names/levels/classes.",
-         "", "## Validation of the produced bible", f"- problems: {len(errs)}"] + [f"  - {e[:120]}" for e in errs] + [f"- warnings: {len(warns)}"] + [f"  - {w}" for w in warns]
-    return "\n".join(L) + "\n"
-
-
-def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    for n in ("report", "bible"):
-        s = sub.add_parser(n); s.add_argument("--source", required=True); s.add_argument("--out", required=True)
-    v = sub.add_parser("validate"); v.add_argument("--bible", required=True)
-    a = ap.parse_args(argv)
-    if a.cmd == "validate":
-        b = json.loads(Path(a.bible).read_text(encoding="utf-8"))
-        errs, warns = validate_bible(b)
-        for w in warns: print(f"WARN: {w}")
-        for e in errs: print(f"PROBLEM: {e}")
-        return 1 if errs else 0
-    src, out = Path(a.source).resolve(), Path(a.out).resolve()
-    if not src.is_dir():
-        raise SystemExit(f"ERROR: {src} is not a folder")
-    if out == src or src in out.parents or out in src.parents:
-        raise SystemExit("ERROR: --out must be outside the source folder (the source is read-only) and not contain it")
-    bible, stats, un = build(src)
-    errs, warns = validate_bible(bible)
-    out.mkdir(parents=True, exist_ok=True)
-    atomic_write_json(out / "world_bible.json", bible)
-    atomic_write_text(out / "import_report.md", report_md(src, stats, errs, warns, stats["unmapped"]))
-    atomic_write_json(out / "import_stats.json", stats)
-    print(json.dumps(stats, indent=2))
-    print(f"validation: {len(errs)} problem(s), {len(warns)} warning(s)")
-    return 0 if not errs else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
-~~~~~~
-
-<!-- FILE: scripts/handoff.py sha256=f075f3fb1847a299b05a4114c6f43555f7a6c91775504b03f641e1e196852a37 -->
-~~~~~~python
-#!/usr/bin/env python3
-"""Writes and validates handoffs; refuses inconsistent ones. Facts only, pulled from state.json,
-so numbers can't be mistyped. Atomic: .tmp -> validate -> rename -> .done marker.
-
-  handoff.py write --card 01 [--status mid_card --resume-point "..."] [--next-hint "..."]
-      prints: HANDOFF_READY campaign=<id> card=<NN> file=<path> sha=<hash>
-  handoff.py validate FILE [--offline]     (offline: skip live state/roll-log comparison)
-"""
-import argparse
-import json
-import os
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cb_common import (SCHEMA_VERSION, atomic_write_json, campaign_root, now_iso, paths,  # noqa: E402
-                       read_json, read_jsonl, sha256_file)
-from campaign import check_state  # noqa: E402
-
-REQUIRED = ["schema_version", "campaign_id", "card", "status", "written_at", "party", "party_shared", "npcs_met",
-            "location", "open_threads", "player_decisions", "rulings", "dm_errors_corrected", "deviations_from_card",
-            "do_not_invent", "tone_notes", "sealed_in_play", "integrity"]
-CHAR_REQUIRED = ["id", "name", "pronouns", "class", "hp", "ac", "abilities", "conditions", "limited_use",
-                 "equipment", "single_use_items", "gold"]
-NPC_REQUIRED = ["id", "name", "gender", "pronouns", "role", "location", "stance", "alive", "last_seen_day", "stat_ref"]
-
-
-def build(root, card, status="complete", resume_point=None):
-    p = paths(root)
-    state = read_json(p["state"])
-    notes = read_json(p["notes"], {}) or {}
-    h = {
-        "schema_version": SCHEMA_VERSION, "campaign_id": state["campaign_id"], "card": card, "status": status,
-        "written_at": now_iso(root), "party": state["party"], "party_shared": state["party_shared"],
-        "npcs_met": state["npcs_met"],
-        "location": {k: state["location"][k] for k in ("region", "place", "day", "time", "hour", "clock_hours", "travel_position")},
-        "open_threads": state["open_threads"],
-    }
-    for k in ("player_decisions", "rulings", "dm_errors_corrected", "deviations_from_card", "do_not_invent", "sealed_in_play"):
-        h[k] = notes.get(k, [])
-    h["tone_notes"] = notes.get("tone_notes", "")
-    if status == "mid_card":
-        h["resume_point"] = resume_point
-    h["integrity"] = {"state_sha256": sha256_file(p["state"]), "roll_log_lines": len(read_jsonl(p["rolllog"])),
-                      "validator_passed": False}
-    return h
-
-
-def validate(h, root=None, offline=False):
-    errs = []
-    for k in REQUIRED:
-        if k not in h:
-            errs.append(f"missing field: {k}")
-    if errs:
-        return errs
-    if h["schema_version"] != SCHEMA_VERSION:
-        errs.append(f"schema_version {h['schema_version']} != {SCHEMA_VERSION}")
-    if not (isinstance(h["card"], str) and len(h["card"]) == 2 and h["card"].isdigit()):
-        errs.append("card must be a two-digit string like '02'")
-    if h["status"] not in ("complete", "mid_card"):
-        errs.append("status must be complete or mid_card")
-    if h["status"] == "mid_card" and not h.get("resume_point"):
-        errs.append("mid_card handoff needs a resume_point")
-    if not h["party"]:
-        errs.append("party is empty")
-    for c in h["party"]:
-        for k in CHAR_REQUIRED:
-            if k not in c:
-                errs.append(f"{c.get('name', '?')}: missing {k}")
-    for n in h["npcs_met"]:
-        for k in NPC_REQUIRED:
-            if k not in n:
-                errs.append(f"NPC {n.get('id', '?')}: missing {k}")
-    loc = h["location"]
-    for k in ("region", "place", "day", "time"):
-        if k not in loc:
-            errs.append(f"location missing {k}")
-    for t in h["open_threads"]:
-        if "id" not in t or "text" not in t:
-            errs.append("open thread missing id or text")
-    # same invariants the live state must satisfy (0-charge items marked expended, slots, prepared spells...)
-    errs += check_state({"party": h["party"], "party_shared": h["party_shared"], "location": loc}, h["npcs_met"])
-    ig = h["integrity"]
-    for k in ("state_sha256", "roll_log_lines", "validator_passed"):
-        if k not in ig:
-            errs.append(f"integrity missing {k}")
-    if not offline and root is not None and not errs:
-        p = paths(root)
-        if sha256_file(p["state"]) != ig["state_sha256"]:
-            errs.append("integrity: state.json hash does not match the handoff (state changed or handoff edited)")
-        if len(read_jsonl(p["rolllog"])) != ig["roll_log_lines"]:
-            errs.append("integrity: roll log length does not match the handoff")
-        live = read_json(p["state"])
-        mirror = {"party": live["party"], "party_shared": live["party_shared"], "npcs_met": live["npcs_met"],
-                  "open_threads": live["open_threads"],
-                  "location": {k: live["location"][k] for k in ("region", "place", "day", "time", "hour", "clock_hours", "travel_position")}}
-        for k, v in mirror.items():
-            if h.get(k) != v:
-                errs.append(f"integrity: {k} block differs from state.json")
-        from dice import verify  # noqa
-        ok, msg = verify(root)
-        if not ok:
-            errs.append(f"integrity: roll log {msg}")
-    return errs
-
-
-def handoff_paths(root, card):
-    d = paths(root)["handoffs"]
-    return d / f"handoff_{card}.json", d / f"handoff_{card}.json.tmp", d / f"handoff_{card}.done", d / f"handoff_{card}.ack"
-
-
-def write(root, card, status="complete", resume_point=None):
-    final, tmp, done, _ = handoff_paths(root, card)
-    if done.exists():
-        raise SystemExit(f"ERROR: handoff {card} already written ({done.name} exists)")
-    h = build(root, card, status, resume_point)
-    atomic_write_json(tmp, h)
-    errs = validate(read_json(tmp), root)
-    if errs:
-        rej = tmp.with_suffix(".rejected")
-        os.replace(tmp, rej)
-        return None, errs
-    h["integrity"]["validator_passed"] = True
-    atomic_write_json(tmp, h)
-    os.replace(tmp, final)
-    done.write_text(now_iso(root) + "\n", encoding="utf-8")
-    return final, []
-
-
-def ready_line(root, card, final):
-    h = read_json(final)
-    return f"HANDOFF_READY campaign={h['campaign_id']} card={card} file={final} sha={sha256_file(final)[:16]}"
-
-
-def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    w = sub.add_parser("write"); w.add_argument("--card", required=True)
-    w.add_argument("--status", default="complete", choices=["complete", "mid_card"]); w.add_argument("--resume-point")
-    v = sub.add_parser("validate"); v.add_argument("file"); v.add_argument("--offline", action="store_true")
-    a = ap.parse_args(argv)
-    root = campaign_root(a.root)
-    if a.cmd == "write":
-        final, errs = write(root, a.card, a.status, a.resume_point)
-        if errs:
-            print("HANDOFF REFUSED (fix state, then write again):\n  " + "\n  ".join(errs))
-            return 2
-        print(ready_line(root, a.card, final))
-        return 0
-    h = read_json(a.file)
-    errs = validate(h, root, offline=a.offline)
-    if errs:
-        print("INVALID:\n  " + "\n  ".join(errs)); return 1
-    print("VALID"); return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
-~~~~~~
-
-<!-- FILE: scripts/hook_check.py sha256=e4eb7f095567bc441ce42ffabab67bbac335e7a212a5ee83b5977407aec8e394 -->
-~~~~~~python
-#!/usr/bin/env python3
-"""Opening-hook check for the DM's first reply of a card (turn 1, the welcome). Read-only.
-
-The welcome must orient the player, in a few lines, from the card's `## Party goal (player-safe)` section:
-  - Why here: why the party is there
-  - What they want: the job, the payoff or personal stake
-  - Party thoughts: what one or two party members are thinking or suspect (in character, no spoilers)
-  - First moves: one or two obvious first moves
-then "Your call.", then the status block. Word cap for the welcome: 300 (status block not counted).
-
-  hook_check.py --root SANDBOX --card 01 --file welcome.txt
-Exit 0 = hook present, 3 = missing parts (listed). The QA scorer uses the same function.
-"""
-import argparse
-import re
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reply_check import split_status  # noqa: E402
-
-FIELDS = ["Why here", "What they want", "Party thoughts", "First moves"]
-STOP = set("""a an the and or of to in on at for with from by is are was were be been it its this that these those you your yours they them
-their he she his her him we our us as but if than then so not no nor do does did have has had will would can could should may might
-what which who whom whose there here into over under about after before again more most some any all each every one two three four
-only just very too also up down out off own same such other another when where why how while because until""".split())
-THOUGHT = re.compile(r"\b(think\w*|suspect\w*|wonder\w*|reckon\w*|doubt\w*|mistrust\w*|uneas\w*|worr\w*|doesn'?t like|does not like|"
-                     r"has a bad feeling|bad feeling|eyes narrow|narrows? (his|her|their) eyes|frown\w*|gut|hunch|feels?|feeling)\b", re.I)
-MOVES = re.compile(r"\b(you (can|could|might)|options?:|first moves?|pay|lean on|talk to|ask|walk|keep walking|confront|go down|"
-                   r"head|look|follow|approach)\b", re.I)
-WELCOME_CAP = 300
-
-
-def party_goal(card_text):
-    m = re.search(r"^## Party goal \(player-safe\)\s*$(.*?)(?=^## |\Z)", card_text, re.M | re.S)
-    if not m:
-        return None
-    out = {}
-    for line in m.group(1).splitlines():
-        mm = re.match(r"^\s*-\s*(Why here|What they want|Party thoughts|First moves):\s*(.+)$", line)
-        if mm:
-            out[mm.group(1)] = mm.group(2).strip()
-    return out
-
-
-def words(text):
-    return {w for w in re.findall(r"[a-z][a-z'-]{3,}", text.lower()) if w not in STOP}
-
-
-def hook_problems(welcome, card_text, party_names):
-    """[] when the welcome has the hook. Each problem names the missing part."""
-    body = split_status(welcome)[0]
-    probs = []
-    goal = party_goal(card_text)
-    if goal is None:
-        return ["the card has no '## Party goal (player-safe)' section (builder: add one)"]
-    low = body.lower()
-    # why here: share content words with the card's own line.
-    # what they want: the same, AND a stated want (a want/goal word), since scene words alone (gate, road) are not a goal.
-    WANT = re.compile(r"\b(want\w*|after|looking for|seek\w*|hoping|hope|goal|job|pay|paid|reward|coin|gold|work|earn|stake)\b", re.I)
-    if "What they want" in goal and not WANT.search(body):
-        probs.append("opening hook: 'What they want' missing (no stated goal, job, payoff or stake)")
-    for field, need in (("Why here", 2), ("What they want", 1)):
-        if field not in goal:
-            probs.append(f"card's Party goal has no '{field}:' line")
-            continue
-        hit = words(goal[field]) & words(body)
-        if len(hit) < need:
-            probs.append(f"opening hook: '{field}' missing (the welcome shares {len(hit)} content word(s) with the card's line; needs {need})")
-    # party thoughts: a party member named in the same sentence as a thinking/suspecting verb
-    named = False
-    for sent in re.split(r"(?<=[.!?])\s+|\n", body):
-        if THOUGHT.search(sent) and any(re.search(rf"\b{re.escape(n)}\b", sent) for n in party_names):
-            named = True
-            break
-    if not named:
-        probs.append("opening hook: no party member's thought or suspicion (name one or two party members and what they think or suspect)")
-    # first moves: a list, or an invitation with at least two action words
-    bullets = len(re.findall(r"^\s*[-*] ", body, re.M))
-    if bullets < 1 and len(set(m.group(0).lower() for m in MOVES.finditer(body))) < 2:
-        probs.append("opening hook: no obvious first moves (offer one or two)")
-    lines = [l.strip() for l in body.rstrip().splitlines() if l.strip()]
-    if not lines or lines[-1] != "Your call.":
-        probs.append("opening hook: the welcome must end with 'Your call.' (then the status block)")
-    n = len(body.split())
-    if n > WELCOME_CAP:
-        probs.append(f"welcome is {n} words; cap {WELCOME_CAP} (status block not counted)")
-    return probs
-
-
-def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root", required=True, help="campaign root or QA sandbox")
-    ap.add_argument("--card", required=True)
-    ap.add_argument("--file", required=True)
-    a = ap.parse_args(argv)
-    root = Path(a.root)
-    card = root / "dm" / f"dm{a.card}" / "card.md"
-    from cb_common import read_json
-    st = read_json(root / "shared" / "state.json")
-    names = [c["name"] for c in st["party"]]
-    probs = hook_problems(Path(a.file).read_text(encoding="utf-8"), card.read_text(encoding="utf-8"), names)
-    if probs:
-        print("PROBLEMS:\n  " + "\n  ".join(probs))
-        return 3
-    print("opening hook OK")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
-~~~~~~
-
-<!-- FILE: scripts/idea.py sha256=f1c1e7dc57b945c901c67d5c98ccf0a645456693a1ec8768cb7b1647dd5a397e -->
-~~~~~~python
-#!/usr/bin/env python3
-"""Parse a player's free-text campaign idea (sent to the builder at any time) into what the builder needs.
-
-  idea.py parse --text "..." [--campaigns-dir ~/campaigns] [--root NEW]
-        prints JSON: source campaign (folder name or path found in the text, else null), options (fresh / party / universe, a combo is
-        fine), years (signed; a range such as 80-100 uses its middle and is marked), party mode hints, the player-safe premise, the
-        sealed sentences (secrets and mysteries the player wants revealed in play: author side only), and `ask`: the ONLY questions
-        still missing (confirm_secrets: story facts guessed to be secrets; confirm with the player). With --root it also writes NEW/builder/carry/idea.md (player-safe) and NEW/builder/idea_sealed.md (author only).
-
-It never starts a campaign and never guesses a source: when no folder is named the answer is `ask: ["source"]`.
-"""
-import argparse
-import json
-import re
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cb_common import atomic_write_text, paths  # noqa: E402
-
-SEALED_RX = re.compile(r"\b(sealed|secret|mystery|mysteries|hidden|revealed? in play|never revealed|twist|unrevealed|to be revealed|is real|are real|actually|turns out|secretly|the truth|in truth|the real|behind it all)\b", re.I)
-PARTY_RX = re.compile(r"\b(same (?:characters|party|heroes|four|group|crew)|previous (?:characters|party)|old (?:characters|party)|original (?:characters|party|heroes)|bring back (?:the|my))\b", re.I)
-NEWPARTY_RX = re.compile(r"\b(new (?:party|characters|heroes|group|crew)|different (?:party|characters))\b", re.I)
-UNIVERSE_RX = re.compile(r"\b(same (?:universe|world|land|realm|setting|continent|region|country)|years? (?:after|later|before|earlier|prior|on)|generations? (?:after|later|before)|set in the same)\b", re.I)
-FRESH_RX = re.compile(r"\b(unrelated|brand[- ]new world|totally new|completely new|fresh start|new world)\b", re.I)
-SETUP_RX = re.compile(r"\b(I|I'd|I'm|we|we'd|my|me|us|our|want|wants|like|love|prefer|wish|please|let's|maybe|could|should|would|can|"
-                      r"campaign|adventure|story|stories|game|setting|world|universe|land|realm|party|characters|heroes|level|levels|tone|"
-                      r"grimdark|heroic|dark|gritty|fights?|combat|same|new|fresh|years?|later|earlier|start|play|playing|focus|theme|vibe|"
-                      r"style|feel|like in|inspired)\b", re.I)
-YEARS_RX = re.compile(r"(\d{1,4})(?:\s*(?:-|–|to)\s*(\d{1,4}))?\s*years?\s+(after|later|before|earlier|prior to|on from)", re.I)
-
-
-def split_sentences(text):
-    return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
-
-
-def find_source(text, campaigns_dir):
-    cd = Path(campaigns_dir).expanduser()
-    m = re.search(r"(/[\w./~-]*/campaigns/[\w-]+)", text) or re.search(r"(~/campaigns/[\w-]+)", text)
-    if m:
-        return str(Path(m.group(1)).expanduser())
-    if cd.is_dir():
-        names = sorted([p.name for p in cd.iterdir() if p.is_dir()], key=len, reverse=True)
-        low = text.lower()
-        for n in names:
-            if re.search(rf"\b{re.escape(n.lower())}\b", low) and n.lower() not in ("new", "retired", "archive_notes"):
-                return str(cd / n)
-    return None
-
-
-def parse(text, campaigns_dir="~/campaigns"):
-    t = " ".join(text.split())
-    src = find_source(t, campaigns_dir)
-    opts = []
-    party = bool(PARTY_RX.search(t)) and not NEWPARTY_RX.search(t)
-    uni = bool(UNIVERSE_RX.search(t)) or bool(src and not party)
-    if party:
-        opts.append("party")
-    if uni:
-        opts.append("universe")
-    if not opts:
-        opts = ["fresh"] if (FRESH_RX.search(t) or not src) else ["universe"]
-    years, rng, note = None, None, ""
-    m = YEARS_RX.search(t)
-    if m:
-        lo = int(m.group(1)); hi = int(m.group(2)) if m.group(2) else lo
-        sign = -1 if m.group(3).lower() in ("before", "earlier", "prior to") else 1
-        years = sign * ((lo + hi) // 2)
-        if hi != lo:
-            rng = [sign * lo, sign * hi]
-            note = f"a range ({lo}-{hi}) was given; its middle ({abs(years)}) is used: confirm or change"
-    sents = split_sentences(t)
-    sealed = [s for s in sents if SEALED_RX.search(s)]
-    # 0.2.6 (B4): a later sentence that states a story fact (not a request about the campaign's setup) is treated as a secret
-    # by default, e.g. "The grey heart had a twin." The builder confirms these with the player (ask: confirm_secrets).
-    guessed = [s for i, s in enumerate(sents) if i > 0 and s not in sealed and not SETUP_RX.search(s)]
-    sealed += guessed
-    safe = [s for s in sents if s not in sealed]
-    ask = []
-    if guessed:
-        ask.append("confirm_secrets")
-    if ("universe" in opts or "party" in opts) and not src:
-        ask.append("source")
-    if "universe" in opts and years is None:
-        ask.append("years")
-    if "party" in opts:
-        ask.append("party_mode")
-    return {"source_campaign": src, "options": opts, "years": years, "years_range": rng, "years_note": note,
-            "premise_player_safe": " ".join(safe)[:900], "sealed_sentences": sealed, "ask": ask, "free_text": t}
-
-
-def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("parse"); p.add_argument("--text", required=True); p.add_argument("--campaigns-dir", default="~/campaigns"); p.add_argument("--root")
-    a = ap.parse_args(argv)
-    r = parse(a.text, a.campaigns_dir)
-    if a.root:
-        P = paths(a.root)
-        (P["builder"] / "carry").mkdir(parents=True, exist_ok=True)
-        atomic_write_text(P["builder"] / "carry" / "idea.md", "# The player's idea (player-safe part)\n\n" + (r["premise_player_safe"] or "(none)") + "\n")
-        atomic_write_text(P["builder"] / "idea_sealed.md", "# The player's sealed idea lines (author only; revealed in play)\n\n" + "\n".join(f"- {s}" for s in r["sealed_sentences"]) + "\n")
-    print(json.dumps({k: v for k, v in r.items() if k != "free_text"}, indent=2, ensure_ascii=False))
+                ds["fail"] = min(3, ds["fail"] + 1)
+            msg = f"{c['name']} death save {a.roll} = {e_['total']}: {ds['success']} successes, {ds['fail']} failures"
+            if ds["fail"] >= 3:
+                c.setdefault("conditions", []).append("dead"); msg += ". DEAD (three failures)"
+            elif ds["success"] >= 3:
+                c.setdefault("conditions", []).append("stable"); c.pop("death_saves", None)
+                msg += ". STABLE (three successes): unconscious at 0 HP, regains 1 HP after 1d4 hours"
+    elif a.cmd == "wipe-choice":  # 0.2.9 (normal N11): the choice after a party wipe is recorded (CB-DM-DEATH-AND-RETCON)
+        if any(c["hp"]["cur"] > 0 and not is_dead(c) for c in new["party"]):
+            raise SystemExit("ERROR: someone is still standing; a wipe choice is only for a party wipe (every PC at 0 HP or dead)")
+        new.setdefault("wipes", []).append({"choice": a.choice, "by": a.by, "day": new["location"]["day"], "at": now_iso(root)})
+        nxt_ = {"new-party": "build the new party (party_build.py), then pc-add each sheet; the campaign goes on",
+                "captive": "the party wakes captive (CB-DM-DEATH-AND-RETCON): set HP to 1 with hp, narrate the escape scene",
+                "end": "write the closing epilogue (reply_check --kind epilogue), hand off, then the builder runs campaign-end --choice stop"}[a.choice]
+        msg = f"wipe choice recorded: {a.choice} ({a.by}). Next: {nxt_}"
+    elif a.cmd == "buff-add":  # 0.2.9 (hard N8): Aid, Mage Armor, Shield of Faith live in state
+        c = st.char(new, a.char)
+        bl_ = c.setdefault("buffs", [])
+        if any(b_["name"].lower() == a.name.lower() for b_ in bl_):
+            raise SystemExit(f"ERROR: {c['name']} already has {a.name}; the same spell does not stack (end it first with buff-end)")
+        if a.max_hp < 0:
+            raise SystemExit("ERROR: --max-hp is a positive bonus")
+        c["hp"]["max"] += a.max_hp; c["hp"]["cur"] += a.max_hp
+        end_ = new["location"]["clock_hours"] + a.hours if a.hours else None
+        bl_.append({"name": a.name, "max_hp": a.max_hp, "ac": a.ac, "until_clock": end_})
+        msg = f"{c['name']} has {a.name}" + (f": max HP +{a.max_hp} (HP {c['hp']['cur']}/{c['hp']['max']})" if a.max_hp else "") + (f"; AC set to {a.ac} while it lasts (--ac is the new AC, not a bonus)" if a.ac else "")
+    elif a.cmd == "buff-end":
+        c = st.char(new, a.char)
+        b_ = next((x for x in c.get("buffs", []) if x["name"].lower() == a.name.lower()), None)
+        if b_ is None:
+            raise SystemExit(f"ERROR: {c['name']} has no buff '{a.name}' ({', '.join(x['name'] for x in c.get('buffs', [])) or 'none'})")
+        end_buff(c, b_)
+        msg = f"{c['name']}: {b_['name']} ended (HP {c['hp']['cur']}/{c['hp']['max']})"
+    elif a.cmd == "boss-stage":  # 0.2.8 m40 + D11; 0.2.9: checked against the card, HP-floor heal, new smashing test, 20% room
+        import difficulty as DF
+        from plan_cards import fight_stage_info
+        bf_all = new.setdefault("boss_fights", {})
+        bf = bf_all.get(a.fight)
+        if a.rounds is not None and a.rounds < 0:
+            raise SystemExit("ERROR: --rounds can't be negative (it is only logged)")
+        if a.rounds == 0 and a.stage != 1:  # 0.2.12 (W1): 0 is fine (ignored) when the fight starts; a stage that ended lasted at least 1
+            raise SystemExit("ERROR: --rounds 0 only makes sense at stage 1 (the fight's start); a stage that ended lasted at least 1 round")
+        card_ = a.card or (bf or {}).get("card") or ""
+        if not card_:  # 0.2.9 (N5/N13): default to the card being played, never skip the ceiling check silently
+            lc_ = read_json(P["lifecycle"], None) or {}
+            card_ = ((lc_.get("active_dm") or {}).get("card")) or ((lc_.get("journal") or [{}])[-1].get("card")) or ""
+        if not card_:
+            raise SystemExit(f"ERROR: pass --card NN (the card {a.fight} is on); boss-stage checks the fight against the card")
+        card_ = f"{int(card_):02d}"
+        info = fight_stage_info(root, card_, a.fight)
+        if isinstance(info, str):
+            raise SystemExit(f"ERROR: {info}")
+        n_st = len(info["stages"])
+        if a.stage < 1 or a.stage > n_st:
+            raise SystemExit(f"ERROR: {a.fight} has {n_st} stages on card {card_}; there is no stage {a.stage}")
+        if bf is None:
+            if a.stage != 1:
+                raise SystemExit(f"ERROR: {a.fight} has no record yet; start it with boss-stage {a.fight} 1 --card NN --boss-hp N")
+            bf = bf_all[a.fight] = {"card": card_, "stage": 1, "boss_hp": a.boss_hp, "powerups": [], "history": [],
+                                    "started_day": new["location"]["day"], "healing": 0,
+                                    "start": {"slot_levels_left": DF.slot_levels(new["party"]) - DF.slot_levels(new["party"], used=True),
+                                              "slot_levels_used": DF.slot_levels(new["party"], used=True)}}
+            bf["history"].append({"stage": 1, "boss_hp": a.boss_hp})
+            msg = f"{a.fight} stage 1 started" + (f", boss HP {a.boss_hp}" if a.boss_hp is not None else "")
+        else:
+            if bf.get("outcome"):
+                raise SystemExit(f"ERROR: {a.fight} already ended ({bf['outcome']})")
+            if a.stage == bf["stage"]:  # same stage: only the boss HP changes
+                bf["boss_hp"] = a.boss_hp if a.boss_hp is not None else bf.get("boss_hp")
+                msg = f"{a.fight} stage {a.stage}, boss HP {bf['boss_hp']}"
+            elif a.stage != bf["stage"] + 1:
+                raise SystemExit(f"ERROR: {a.fight} is at stage {bf['stage']}; the next is {bf['stage'] + 1} (never skip a stage)")
+            else:
+                bf["stage"] = a.stage
+                if a.boss_hp is not None:
+                    bf["boss_hp"] = a.boss_hp
+                rec = {"stage": a.stage, "boss_hp": bf.get("boss_hp"), "rounds": a.rounds}
+                tier = info["tier"]
+                lines_ = []
+                ceil_ = info["ceiling"]
+                room_ = (ceil_ * (1 + DF.POWERUP_CEILING_ROOM) - info["base"] - sum(p_.get("xp", 0) for p_ in bf["powerups"])) if ceil_ else None
+                st_row = info["stages"][a.stage - 1]
+                stage_xp = st_row["roster_xp"]
+                if tier in DF.POWERUP_OFF_TIERS:
+                    rec["smashing"] = None
+                    lines_.append(f"{a.fight} stage {a.stage}: no power-up on '{tier}' (owner, 0.2.9). The stage runs as written.")
+                else:
+                    # 0.2.12 (owner, 2026-12-12 4:03 PM: "Only fire when the party is smashing the boss"): the smashing test comes
+                    # first. Struggling or even: no top-up heal and no boost; the stage runs as written.
+                    smash, facts = DF.powerup_check(new["party"], bf)
+                    rec.update({"check": facts, "smashing": smash})
+                    # 1. HP floor (owner, decision 2; 0.2.12: only when smashing): a boss too thin for this stage heals up to its minimum
+                    boss_ = info["boss"]
+                    if smash and boss_ and bf.get("boss_hp") is not None and boss_["name"] not in st_row["fresh_hp"]:
+                        nxt = info["stages"][a.stage]["trigger_hp"] if a.stage < n_st else 0
+                        if nxt is not None:
+                            want = nxt + DF.STAGE_WINDOW_MIN_HP_PER_LEVEL * max(1, info["level"])
+                            if boss_["max_hp"]:
+                                want = min(want, boss_["max_hp"])
+                            heal = want - bf["boss_hp"]
+                            if heal > 0:
+                                from plan_cards import CR_XP, multiplier
+                                per_hp = (CR_XP[str(boss_["cr"])] * multiplier(st_row["creatures"] or 1) / boss_["max_hp"]) if boss_["max_hp"] else (0.10 * stage_xp / max(1, heal))
+                                if room_ is not None and heal * per_hp > room_:
+                                    heal = max(0, int(room_ // per_hp)) if per_hp else heal
+                                if heal > 0:
+                                    xp_h = round(heal * per_hp)
+                                    bf["boss_hp"] += heal
+                                    bf["powerups"].append({"stage": a.stage, "id": "hp_floor", "text": f"the boss regains {heal} HP at the stage change",
+                                                           "roll": None, "xp": xp_h, "heal": heal})
+                                    room_ = room_ - xp_h if room_ is not None else None
+                                    rec["hp_floor_heal"] = heal
+                                    lines_.append(f"{a.fight} stage {a.stage}: BOSS HEALS {heal} HP (to {bf['boss_hp']}): the party is smashing it and it is too thin "
+                                                  f"for this stage (it needs at least {want}). Logged as a power-up; announce it in the shift narration")
+                                else:
+                                    lines_.append(f"{a.fight} stage {a.stage}: the boss is thin on HP, but no heal fits under the difficulty ceiling")
+                    # 2. automatic power-up (D11; 0.2.9 test: party HP plus healing and spell slots used)
+                    if not smash:
+                        lines_.append(f"{a.fight} stage {a.stage}: no power-up and no top-up heal ({'; '.join(DF.powerup_why_not(facts))}). "
+                                      "The stage runs as written.")
+                    else:
+                        fired_ = [p_["id"] for p_ in bf["powerups"]]
+                        opts = DF.powerup_options(room_, stage_xp if room_ is not None else None, fired_, st_row["creatures"], not a.boss_cant_reach)
+                        if not opts:
+                            used_ = sorted({("heal" if p_["id"] == "hp_floor" else p_["id"]) for p_ in bf["powerups"]})
+                            unused_ = DF.powerup_options(None, None, [p_["id"] for p_ in bf["powerups"]], st_row["creatures"], not a.boss_cant_reach)
+                            if not unused_:  # 0.2.11 (N13)
+                                why_ = "every boost type it could use has already fired in this fight (no boost type twice)"
+                            elif used_:
+                                why_ = ("no unused boost type fits in the room left"
+                                        + (f" under the difficulty ceiling + {DF.POWERUP_CEILING_ROOM:.0%} ({room_:g} XP of room left)" if room_ is not None else "")
+                                        + f"; already fired: {', '.join(used_)}")
+                            else:
+                                why_ = ("no boost fits"
+                                        + (f" under the difficulty ceiling + {DF.POWERUP_CEILING_ROOM:.0%} ({room_:g} XP of room left)" if room_ is not None else ""))
+                            lines_.append(f"{a.fight} stage {a.stage}: the party is smashing it, but {why_}. No power-up fires; the stage runs as written.")
+                            rec["capped"] = True
+                        else:
+                            if len(opts) == 1:  # 0.2.12 (B1): one boost fits: take it, no roll (dice.py has no d1)
+                                pick = opts[0]
+                                e_ = {"id": None}
+                                how_ = "the only boost that fits, no roll"
+                            else:
+                                from dice import record as roll_
+                                e_ = roll_(root, f"1d{len(opts)}", f"boss power-up table {a.fight} stage {a.stage}", forced=[a.forced] if a.forced else None)
+                                pick = opts[e_["total"] - 1]
+                                how_ = f"{e_['id']} = {e_['total']} on 1d{len(opts)}"
+                            xp_ = round(pick["xp_pct"] * stage_xp)
+                            bf["powerups"].append({"stage": a.stage, "id": pick["id"], "text": pick["text"], "roll": e_["id"], "xp": xp_})
+                            rec["powerup"] = pick["id"]
+                            lines_.append(f"{a.fight} stage {a.stage}: POWER-UP ({how_}): {pick['text']}. "
+                                          f"Announce it in narration as part of the stage shift")
+                    lines_.append(f"Power-ups so far: {len(bf['powerups'])} (end loot if won: {DF.loot_upgrade(len(bf['powerups']))})")
+                msg = "\n".join(lines_)
+                bf["history"].append(rec)
+    elif a.cmd == "boss-end":
+        bf = (new.get("boss_fights") or {}).get(a.fight)
+        if not bf:
+            raise SystemExit(f"ERROR: no boss fight {a.fight} recorded")
+        if bf.get("outcome"):
+            raise SystemExit(f"ERROR: {a.fight} already ended ({bf['outcome']})")
+        bf["outcome"] = a.outcome
+        from difficulty import loot_upgrade
+        n_ = len(bf["powerups"])
+        msg = f"{a.fight} ended ({a.outcome}) at stage {bf['stage']}; {n_} power-up(s) fired"
+        if a.outcome == "won":
+            msg += (f". Loot upgrade: {loot_upgrade(n_)} (on top of the card's Rewards). If the boss is a registered NPC, mark it: "
+                    "campaign.py npc-update NPC-NN --alive false")  # 0.2.9 (N-R3-12)
+        else:
+            msg += ". No loot upgrade: the fight was not won (0.2.9)"
+    elif a.cmd == "clock-back":
+        if a.hours <= 0:
+            raise SystemExit("ERROR: give the hours to wind back as a positive number")
+        loc = new["location"]
+        if a.hours > loc["clock_hours"]:
+            raise SystemExit("ERROR: cannot wind back before the campaign started")
+        loc["clock_hours"] -= a.hours
+        if loc.get("last_long_rest_start") is not None and loc["last_long_rest_start"] >= loc["clock_hours"]:
+            loc["last_long_rest_start"] = loc.get("prev_long_rest_start")  # 0.2.8 m24: the undone rest no longer blocks the real one
+            loc.pop("prev_long_rest_start", None)
+            if loc["last_long_rest_start"] is None:
+                loc.pop("last_long_rest_start", None)
+        total = (loc["day"] - 1) * 24 + loc["hour"] - a.hours
+        loc["day"] = int(total // 24) + 1; loc["hour"] = total % 24; loc["time"] = time_label(loc["hour"])
+        n_ = st.notes(); n_["dm_errors_corrected"].append({"text": f"clock wound back {a.hours:g} h: {a.dm_error}", "remedy": "clock-back"})
+        atomic_write_json(P["notes"], n_)
+        msg = f"clock wound back {a.hours:g} h (DM error logged): Day {loc['day']} {loc['time']}"
+    elif a.cmd == "clock":
+        advance_clock(new, a.hours); msg = f"Day {new['location']['day']} {new['location']['time']}"
+    elif a.cmd == "travel-start":
+        loc = new["location"]
+        tp0 = loc.get("travel_position")
+        if tp0 and tp0["hours_elapsed"] < tp0["hours_total"] - 1e-6:  # 0.2.9 (easy N9, brutal N-R3-7): never replace a trip silently
+            raise SystemExit(f"ERROR: the party is already on the road ({tp0['route']}, {round(tp0['hours_total'] - tp0['hours_elapsed'], 2):g} h to go). "
+                             "Finish it with travel-progress, or stop where they are: travel-progress HOURS --stop")
+        if P["map_times"].exists():  # 0.2.8 m26: the ride-time chart is the truth
+            import traveltime as TT
+            modes = TT.route_modes(root, loc["place"], a.dest)
+            if modes is None and not a.new_route:  # 0.2.9: off-chart starts and unknown places are checked too
+                known = {r_[0].lower() for r_ in TT.rows(root)} | {r_[1].lower() for r_ in TT.rows(root)}
+                where = [x for x in (loc["place"], a.dest) if x.lower() not in known]
+                raise SystemExit(f"ERROR: {loc['place']} -> {a.dest} is not on the ride-time chart"
+                                 + (f" ({', '.join(where)} not on it at all)" if where else "")
+                                 + ". Use a charted route (traveltime.py get), move to a charted place first, or add the route "
+                                   "(traveltime.py add) and pass --new-route")
+            if modes is not None:
+                if a.mode not in modes:
+                    raise SystemExit(f"ERROR: NO ROUTE {loc['place']} -> {a.dest} by {a.mode} on the ride-time chart (by: {', '.join(modes) or 'none'})")
+                try:
+                    want = TT.to_hours(str(modes[a.mode]).strip())
+                except ValueError:
+                    want = None
+                if want is not None and abs(want - a.hours) > 0.01 and not a.partial:
+                    raise SystemExit(f"ERROR: the ride-time chart says {loc['place']} -> {a.dest} by {a.mode} is {want:g} h, not {a.hours:g} h. "
+                                     "Use the chart's hours (traveltime.py get), or --partial for a leg that stops part-way")
+                if a.partial and want is not None and a.hours >= want - 0.01:
+                    raise SystemExit(f"ERROR: --partial is for a leg that stops short of {a.dest} (less than the chart's {want:g} h)")
+        loc["travel_position"] = {"route": f"{loc['place']} -> {a.dest}", "leg": 1, "hours_elapsed": 0,
+                                  "hours_total": a.hours, "mode": a.mode, "partial": bool(a.partial)}
+        msg = f"set out for {a.dest}: {a.hours:g} h {_mode_word(a.mode)}" + (" (a partial leg: it ends on the road)" if a.partial else "")
+    elif a.cmd == "travel-progress":
+        loc = new["location"]; tp = loc.get("travel_position")
+        if not tp:
+            raise SystemExit("ERROR: not travelling")
+        step = min(a.hours, tp["hours_total"] - tp["hours_elapsed"])
+        tp["hours_elapsed"] = round(tp["hours_elapsed"] + step, 4); advance_clock(new, step)  # 0.2.8 m27: no 1.1e-16 h left over
+        if tp["hours_elapsed"] >= tp["hours_total"] - 1e-6:
+            dest_ = tp["route"].split("->")[-1].strip()
+            loc["last_leg"] = {"route": tp["route"], "hours_total": tp["hours_total"], "mode": tp["mode"]}  # 0.2.9: reply_check travel words
+            if tp.get("partial"):  # 0.2.9 (hard N6): a partial leg ends on the road, not at the destination
+                src_ = tp["route"].split("->")[0].strip()
+                loc["place"] = f"the road from {src_} to {dest_}"; loc["travel_position"] = None
+                msg = f"stopped on the road from {src_} to {dest_} after {tp['hours_total']:g} h (not arrived; start the rest of the way with --new-route)"
+            else:
+                loc["place"] = dest_; loc["travel_position"] = None
+                msg = f"arrived at {loc['place']}"
+        elif a.stop:
+            src_, dest_ = [x.strip() for x in tp["route"].split("->")[:2]]
+            loc["last_leg"] = {"route": tp["route"], "hours_total": tp["hours_elapsed"], "mode": tp["mode"]}
+            loc["place"] = f"the road from {src_} to {dest_}"; loc["travel_position"] = None
+            msg = f"stopped on the road from {src_} to {dest_} after {tp['hours_elapsed']:g} h"
+        else:
+            msg = f"{tp['hours_total'] - tp['hours_elapsed']:g} h to go"
+    elif a.cmd == "move":
+        tp_ = new["location"].get("travel_position")
+        if tp_ and tp_["hours_elapsed"] < tp_["hours_total"]:  # 0.2.8 m27
+            raise SystemExit(f"ERROR: the party is on the road ({tp_['route']}, {round(tp_['hours_total'] - tp_['hours_elapsed'], 2):g} h to go); "
+                             "finish the leg with travel-progress (that moves them), or end it here with travel-progress for the hours really spent")
+        new["location"]["travel_position"] = None
+        new["location"]["place"] = a.place
+        if a.region:
+            new["location"]["region"] = a.region
+        msg = f"now at {a.place}"
+    elif a.cmd in ("npc-add", "npc-meet", "npc-update"):
+        reg = read_json(P["npc_shared"], {"npcs": []})
+        problems = []
+        if a.cmd == "npc-add":
+            from name_check import check_name  # noqa
+            # 0.2.7 (playtest easy B2): a name the builder already wrote into canon keeps its canon id, never a second one
+            canon = read_json(P["canon"] / "npc_registry.json", {"npcs": []}) or {"npcs": []}
+            hit = next((n for n in canon["npcs"] if n["name"].strip().lower() == a.name.strip().lower()), None)
+            dup = next((n for n in reg["npcs"] if n["name"].strip().lower() == a.name.strip().lower()), None)
+            if dup:
+                raise SystemExit(f"ERROR: {a.name} is already registered as {dup['id']}; use that id (npc-meet / npc-update)")
+            if hit:
+                reg["npcs"].append({k: v for k, v in hit.items() if k != "secret"} | ({"location": a.location} if a.location else {}))
+                npcs_changed = reg
+                msg = (f"registered {hit['id']} {hit['name']} ({hit['pronouns']}) from the builder's canon "
+                       f"(you asked for {a.id}; the canon id is kept so nobody exists twice)")
+            else:
+                problems = check_name(a.name, reg["npcs"] + [c["name"] for c in new["party"]], family=a.family or None)
+        if a.cmd == "npc-add" and npcs_changed is None:
+            if problems:
+                raise SystemExit("ERROR: name refused: " + "; ".join(problems))
+            if any(n["id"] == a.id for n in reg["npcs"]):
+                raise SystemExit(f"ERROR: {a.id} already registered")
+            reg["npcs"].append({"id": a.id, "name": a.name, "gender": PRONOUN_GENDER.get(a.pronouns), "pronouns": a.pronouns,
+                                "role": a.role, "stat_ref": a.stat_ref, "location": a.location, "alive": True, "stance": ""}
+                               | ({"family": a.family} if a.family else {}))
+            npcs_changed = reg; msg = f"registered {a.id} {a.name} ({a.pronouns})"
+        elif a.cmd != "npc-add":
+            npc = next((n for n in reg["npcs"] if n["id"] == a.id), None)
+            if npc is None:
+                raise SystemExit(f"ERROR: {a.id} is not in the registry; register before narrating")
+            if a.cmd == "npc-update":
+                if a.stance is not None:
+                    npc["stance"] = a.stance
+                if a.location is not None:
+                    npc["location"] = a.location
+                if a.alive is not None:
+                    npc["alive"] = a.alive == "true"
+                npcs_changed = reg
+            met = next((m for m in new["npcs_met"] if m["id"] == a.id), None)
+            if met is None:
+                met = {"id": a.id}; new["npcs_met"].append(met)
+            for k in ("name", "gender", "pronouns", "role", "location", "stance", "alive", "stat_ref"):
+                met[k] = npc.get(k)
+            met["last_seen_day"] = new["location"]["day"]
+            msg = f"{npc['name']} ({npc['pronouns']}), {npc['role']}, {'alive' if npc['alive'] else 'dead'}"
+    elif a.cmd == "thread-add":
+        dup_ = next((t for t in new["open_threads"] if t["text"].strip().lower() == a.text.strip().lower() and t["id"] != a.id), None)
+        if dup_:  # 0.2.12 (N-R4-7): the same thread text is already open (a card seed repeating the main thread)
+            raise SystemExit(f"ERROR: that thread is already open as {dup_['id']} ('{dup_['text']}'); nothing added")
+        if any(t["id"] == a.id for t in new["open_threads"]):  # 0.2.9 (hard N7)
+            raise SystemExit(f"ERROR: thread {a.id} is already open; pick another id")
+        new["open_threads"].append({"id": a.id, "type": a.type, "text": a.text, "due_day": a.due_day}); msg = f"thread {a.id} added"
+    elif a.cmd == "thread-close":
+        before_n = len(new["open_threads"])
+        new["open_threads"] = [t for t in new["open_threads"] if t["id"] != a.id]
+        if len(new["open_threads"]) == before_n:
+            raise SystemExit(f"ERROR: no open thread {a.id}")
+        msg = f"thread {a.id} closed"
+    if npcs_changed is not None:
+        problems = check_state(new, npcs_changed["npcs"])
+        if problems:
+            raise SystemExit("ERROR: " + "; ".join(problems))
+        atomic_write_json(P["npc_shared"], npcs_changed)
+    st.save(new, a.cmd, {k: v for k, v in vars(a).items() if k not in ("root", "cmd")}, before)
+    print(msg)
     return 0
 
 

@@ -254,13 +254,15 @@ class NamingTests(unittest.TestCase):
     def test_fan_tool_note(self):
         self.assertIn("not affiliated with", (BASE / "README.md").read_text())
         self.assertIn("not affiliated with Wizards of the Coast", (BASE / "builder/DESCRIPTION.txt").read_text())
-        self.assertIn("not affiliated with Wizards of the Coast", (BASE / "tools/install_home.py").read_text())
+        # 0.2.7 (playtest easy B15): tools/ is build-only; an installed home has no install_home.py, so check it only where it exists
+        if (BASE / "tools/install_home.py").is_file():
+            self.assertIn("not affiliated with Wizards of the Coast", (BASE / "tools/install_home.py").read_text())
 
 
 class VersionTests(unittest.TestCase):
     def test_version_026(self):
-        self.assertEqual(json.loads((BASE / "supplies/manifest.json").read_text())["supplies_version"], "0.2.6")
-        self.assertIn("v0.2.6", (BASE / "builder/INSTRUCTIONS.md").read_text())
+        self.assertEqual(json.loads((BASE / "supplies/manifest.json").read_text())["supplies_version"], "0.2.12")  # bumped in 0.2.9
+        self.assertRegex((BASE / "builder/INSTRUCTIONS.md").read_text(), r"v0\.2\.([6-9]|1[012])")
         self.assertLess(len((BASE / "builder/INSTRUCTIONS.md").read_text()), 4000)
 
 

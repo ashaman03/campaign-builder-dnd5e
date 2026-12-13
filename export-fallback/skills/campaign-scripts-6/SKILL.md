@@ -1,8 +1,8 @@
 ---
 name: campaign-scripts-6
-description: Packed source of the Campaign Builder scripts, part 6 of 14. Use only on first run when the template import did not carry script files; the builder writes them to the box from here.
+description: Packed source of the Campaign Builder scripts, part 6 of 20. Use only on first run when the template import did not carry script files; the builder writes them to the box from here.
 ---
-# Campaign scripts, packed (Q2 fallback, part 6 of 14)
+# Campaign scripts, packed (Q2 fallback, part 6 of 20)
 
 Template-export fallback only. Use this ONLY if the template import did not bring the home's files (check:
 `ls $CB_HOME/scripts/campaign.py $CB_HOME/supplies/manifest.json`; `CB_HOME` defaults to `~/campaign-builder`). If the files
@@ -18,855 +18,686 @@ are there, do nothing. The normal install needs no skills at all.
 4. Run `python3 $CB_HOME/scripts/bootstrap.py check` (verifies scripts and supply sha256).
 5. Delete `$CB_HOME/skill_parts/` afterwards (it is a copy).
 
-<!-- FILE: scripts/lore_export.py sha256=555791ec006473d50a745fbf6a174835c745c1ae82c026cefbef9b8e6715748c -->
+<!-- FILE: scripts/foreign_import.py sha256=f86ca0955c8555669ce22f01da0e34e771c9e01d4ea7110f2e630bd588bde166 -->
 ~~~~~~python
 #!/usr/bin/env python3
-"""World bible: the lore of a finished (or any) campaign, written to NEW files under <campaign>/export/ so a later campaign
-in the same universe can reuse it. Nothing that already exists in the campaign folder is ever edited, moved or deleted.
+"""Adapter: read a campaign this builder did NOT make (shaped like ~/campaigns/starter: canon.md with per-row Tag lines,
+npcs_index.json, state.json, map.md, lore.md, recap.md, sealed/ folder) READ-ONLY and produce the same world bible the builder's own
+campaigns export (revealed canon vs sealed lore), plus an import report of what could and could not be mapped.
 
-  lore_export.py --root R export [--if-changed]     writes export/world_bible.json (both layers, builder side only) and
-                                                      export/world_bible.md (revealed canon only, safe to read to anyone).
-                                                      A later export writes world_bible_2.json / _2.md ... (never overwrites).
-  lore_export.py --root R validate [--file F]       cross-checks the bible against the campaign's own registries, final state
-                                                      and handoffs, and scans for sealed lore inside the revealed layer.
-  lore_export.py --root R note --kind K ...         author notes, appended to export/world_bible_notes.jsonl (a new file):
-        --kind faction --name N --text "state at the end"     --kind place --name N --text T
-        --kind legacy --text "what the world remembers"       --kind timeline --text T [--day D]
-        --kind item --name N --text "where it ended up"       --kind fate --npc NPC-ID --fate missing|alive|dead --text T
-        --kind reveal --npc NPC-ID --text "what the player learned"   (moves that NPC's secret to the revealed layer)
-        --kind sealed --text "author-only lore"
-  lore_export.py --root R show                      prints the latest bible's revealed layer as readable text
+  foreign_import.py report --source SRC --out DIR     writes DIR/import_report.md (COUNTS ONLY, no sealed text) and
+                                                       DIR/world_bible.json (both layers: builder side only). Nothing is written under SRC.
+  foreign_import.py bible  --source SRC --out DIR     same files; use this when the bible will feed lore_import.py
+  foreign_import.py validate --bible FILE              internal checks (pronouns/gender, fates, no secret key, no sealed text in the revealed layer)
 
-Two layers. REVEALED canon is what the player saw: handoff decisions, met NPCs, the final state, the ride-time chart, the
-interview's setting/tone answers, recaps, and author notes of the kinds above. SEALED lore (NPC secrets, unmet NPCs, the
-plan's GM-only arc, sealed card sections, 'sealed' notes) stays in the builder-side file and goes only to the builder.
-Backfill for a campaign that predates this feature: run `export` on it, then add `note` entries for factions and legacy.
+Mapping (nothing is guessed; what does not fit is counted under 'unmapped' in the report):
+  canon.md rows '### NPC-nnn Name' / PLC- / FAC- / FCT- with a '- Tag:' line: Tag starting PLAYER-SAFE -> revealed; any other tag
+    (GM-ONLY, GM-ONLY until met / found / named) -> sealed. 'Timeline (short)' lines '- Day N (PLAYER-SAFE|GM-ONLY): text' likewise.
+  npcs_index.json: pronoun, alive, place and what the party knows, matched to NPC rows by canon_id (or name). Index entries with no
+    PLAYER-SAFE canon row are NOT revealed; they go to the sealed layer as unmet.
+  state.json: party names/levels/classes, items (notable ones), location and day, open threads. Read-only.
+  sealed/*.md, plan-like arc files: sealed layer (count and file count only in the report).
+  map.md mile matrix and lore.md headings: revealed (places and setting). recap.md: revealed.
+Files named *.bak*, archive/, tests/, drafts/, player_requests/, rolllog.jsonl, state_archive.json, *.py are never read.
 """
 import argparse
-import hashlib
 import json
 import re
 import sys
-from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cb_common import atomic_write_json, atomic_write_text, campaign_root, now_iso, paths, read_json, read_jsonl, sha256_file  # noqa: E402
+from cb_common import atomic_write_json, atomic_write_text, now_iso  # noqa: E402
+import lore_export as LE  # noqa: E402
 
-SCHEMA = 1
-NOTE_KINDS = {"faction", "place", "legacy", "timeline", "item", "fate", "reveal", "sealed"}
-FATES = {"alive", "dead", "missing"}
-STORY_ANSWERS = ["setting_type", "tone", "enemies", "lethality", "hard_lines", "humor", "story_fight_ratio", "setting", "twists"]
-SHINGLE = 7
-
-
-def norm(s):
-    return " ".join(re.sub(r"[^a-z0-9' ]+", " ", str(s).lower().replace("’", "'")).split())
+ROW = re.compile(r"^### ((?:NPC|PLC|FAC|FCT)-\d+)\s*(.*?)\s*$")
+TAG = re.compile(r"^- Tag:\s*(.*)$")
+FIELD = re.compile(r"^- (Notes|Role|Truth[^:]*|[A-Z][A-Za-z ]{1,24}):\s*(.*)$")
+TL = re.compile(r"^- Day (\d+) \(([^)]*)\):\s*(.*)$")
+PRON = [(re.compile(r"\bhe/him\b", re.I), "he/him", "male"), (re.compile(r"\bshe/her\b", re.I), "she/her", "female"),
+        (re.compile(r"\bthey/them\b", re.I), "they/them", "nonbinary")]
 
 
-def shingles(text, n=SHINGLE):
-    w = norm(text).split()
-    return {" ".join(w[i:i + n]) for i in range(max(0, len(w) - n + 1))}
+def read(p):
+    return Path(p).read_text(encoding="utf-8", errors="replace") if Path(p).is_file() else ""
 
 
-def export_dir(root):
-    return Path(root) / "export"
-
-
-def bible_files(root):
-    """Existing bibles, oldest first: world_bible.json, world_bible_2.json, ..."""
-    d = export_dir(root)
-    if not d.is_dir():
-        return []
-    def key(p):
-        m = re.fullmatch(r"world_bible(?:_(\d+))?\.json", p.name)
-        return int(m.group(1) or 1) if m else None
-    fs = [(key(p), p) for p in d.iterdir() if key(p) is not None]
-    return [p for _, p in sorted(fs)]
-
-
-def latest_bible(root):
-    fs = bible_files(root)
-    return fs[-1] if fs else None
-
-
-def sections(text):
-    """'## HEADING' -> body, for plan.md and sealed card files."""
-    out, cur = {}, None
+def parse_canon(text):
+    """-> rows [{id, kind, name, safe, tag, fields, text}], timeline [{day, safe, text}]"""
+    rows, tl, cur, sec = [], [], None, ""
     for line in text.splitlines():
-        m = re.match(r"^##\s+(.*?)\s*$", line)
-        if m:
-            cur = m.group(1); out[cur] = []
-        elif cur is not None:
-            out[cur].append(line)
-    return {k: "\n".join(v).strip() for k, v in out.items()}
-
-
-def card_titles(root):
-    out = {}
-    for f in sorted(paths(root)["cards"].glob("card_*.md")):
-        m = re.search(r'^title:\s*"?(.*?)"?\s*$', f.read_text(encoding="utf-8"), re.M)
-        out[f.stem.split("_")[1]] = m.group(1) if m else ""
-    return out
-
-
-def places_from(chart_text):
-    out = []
-    for line in (chart_text or "").splitlines():
-        m = re.match(r"^\s*(.+?)\s+<->\s+(.+?)\s{2,}", line)
-        if m:
-            out += [m.group(1).strip(), m.group(2).strip()]
-    return out
-
-
-def read_notes(root):
-    return read_jsonl(export_dir(root) / "world_bible_notes.jsonl")
-
-
-def build(root):
-    root = Path(root)
-    P = paths(root)
-    state = read_json(P["state"])
-    if state is None:
-        raise SystemExit("ERROR: no shared/state.json; nothing to export")
-    iv = read_json(P["builder"] / "interview.json", {}) or {}
-    answers = {k: v["value"] for k, v in (iv.get("answers") or {}).items()}
-    shared_reg = {n["id"]: n for n in (read_json(P["npc_shared"], {"npcs": []}) or {"npcs": []})["npcs"]}
-    canon = {n["id"]: n for n in (read_json(P["canon"] / "npc_registry.json", {"npcs": []}) or {"npcs": []})["npcs"]}
-    handoffs = [(f, read_json(f)) for f in sorted(P["handoffs"].glob("handoff_*.json"))]
-    notes = read_notes(root)
-    titles = card_titles(root)
-    chart = P["map_times"].read_text(encoding="utf-8") if P["map_times"].exists() else ""
-    met = {n["id"]: n for n in state.get("npcs_met", [])}
-    for _, h in handoffs:
-        for n in h.get("npcs_met", []):
-            met.setdefault(n["id"], n)
-    rec_notes = {n["npc"]: n for n in notes if n["kind"] == "reveal" and n.get("npc")}
-    fate_notes = {n["npc"]: n for n in notes if n["kind"] == "fate"}
-
-    npcs, unmet = [], []
-    for nid in sorted(set(canon) | set(shared_reg) | set(met)):
-        reg = {**canon.get(nid, {}), **shared_reg.get(nid, {}), **met.get(nid, {})}
-        reg.pop("secret", None)
-        if nid not in met and nid not in shared_reg:
-            c = canon.get(nid, {})
-            unmet.append({k: c.get(k) for k in ("id", "name", "gender", "pronouns", "role", "location") if c.get(k)} | ({"secret": c["secret"]} if c.get("secret") else {}))
+        m2 = re.match(r"^## (.*)$", line)
+        if m2:
+            sec = m2.group(1).strip(); cur = None
             continue
-        alive = reg.get("alive", True)
-        fate = "alive" if alive is True else "dead" if alive is False else str(alive)
-        if nid in fate_notes and fate_notes[nid]["fate"] == "missing" and fate == "alive":
-            fate = "missing"
-        e = {"id": nid, "name": reg.get("name"), "gender": reg.get("gender"), "pronouns": reg.get("pronouns"), "role": reg.get("role"),
-             "fate": fate, "location": reg.get("location"), "relationship_to_party": reg.get("stance"),
-             "last_seen_day": reg.get("last_seen_day")}
-        if reg.get("age") is not None:
-            e["age"] = reg["age"]
-        if nid in fate_notes:
-            e["fate_note"] = fate_notes[nid]["text"]
-        if nid in rec_notes:
-            e["revealed_secret"] = rec_notes[nid]["text"]
-        npcs.append(e)
+        m = ROW.match(line)
+        if m and not sec.startswith("Timeline"):
+            rid, rest = m.group(1), m.group(2)
+            name = re.sub(r"\s*\((?:GM-ONLY|PLAYER-SAFE)[^)]*\)\s*$", "", rest).strip()
+            cur = {"id": rid, "kind": rid.split("-")[0], "name": name, "header_note": rest[len(name):].strip(), "safe": None, "tag": "", "fields": {}, "section": sec}
+            rows.append(cur)
+            continue
+        if cur is not None:
+            t = TAG.match(line)
+            if t:
+                cur["tag"] = t.group(1).strip(); cur["safe"] = cur["tag"].upper().startswith("PLAYER-SAFE") and "GM-ONLY" not in cur["header_note"].upper()
+                continue
+            f = FIELD.match(line)
+            if f:
+                cur["fields"][f.group(1)] = f.group(2).strip()
+        if sec.startswith("Timeline"):
+            tm = TL.match(line)
+            if tm:
+                tl.append({"day": int(tm.group(1)), "safe": tm.group(2).upper().startswith("PLAYER-SAFE"), "text": tm.group(3).strip()})
+    return rows, tl
 
-    loc = state["location"]
-    places, seen = [], set()
-    def add_place(name, why):
-        if name and name.lower() not in seen:
-            seen.add(name.lower()); places.append({"name": name, "region": None, "known_from": why})
-    for n in places_from(chart):
-        add_place(n, "ride-time chart")
-    add_place(loc.get("place"), "final location")
-    for _, h in handoffs:
-        add_place((h.get("location") or {}).get("place"), f"handoff {h.get('card')}")
-    for e in npcs:
-        for part in re.split(r",", e.get("location") or "")[:1]:
-            add_place(part.strip(), "NPC location")
-    for p in places:
-        p["region"] = loc.get("region")
-    for n in notes:
-        if n["kind"] == "place":
-            add_place(n.get("name"), "author note")
-            [p.update({"text": n["text"]}) for p in places if p["name"].lower() == n["name"].lower()]
 
-    timeline, seen_t = [], set()
-    for f, h in handoffs:
-        c = h["card"]
-        ev = [d["text"] for d in h.get("player_decisions", [])]
-        for t in ev:
-            seen_t.add(t)
-        timeline.append({"chapter": c, "title": titles.get(c, ""), "day_at_end": (h.get("location") or {}).get("day"), "events": ev})
-    cur = (read_json(P["notes"], {}) or {}).get("player_decisions", [])
-    extra = [d["text"] for d in cur if d["text"] not in seen_t]
-    if extra:
-        timeline.append({"chapter": "now", "title": "since the last handoff", "day_at_end": loc.get("day"), "events": extra})
-    for n in notes:
-        if n["kind"] == "timeline":
-            timeline.append({"chapter": "note", "title": "author note", "day_at_end": n.get("day"), "events": [n["text"]]})
+def pronoun_of(txt):
+    for rx, p, g in PRON:
+        if rx.search(txt or ""):
+            return p, g
+    return None, None
 
+
+def clean_name(n):
+    return re.sub(r"\s*\(.*?\)\s*", " ", n).strip()
+
+
+def build(src):
+    src = Path(src)
+    canon_text = read(src / "canon.md")
+    rows, tl = parse_canon(canon_text)
+    idx = {}
+    try:
+        idx = json.loads(read(src / "npcs_index.json") or "{}")
+    except json.JSONDecodeError:
+        idx = {}
+    by_cid = {v.get("canon_id"): v for v in idx.values() if isinstance(v, dict) and v.get("canon_id")}
+    by_name = {k.lower(): v for k, v in idx.items()}
+    state = {}
+    try:
+        state = json.loads(read(src / "state.json") or "{}")
+    except json.JSONDecodeError:
+        pass
+    party_names = {str(c.get("name")).lower() for c in (state.get("party") or []) if isinstance(c, dict)}
+    un = {"npc_no_pronoun": [], "npc_untagged": [], "rows_untagged": [], "files_not_read": []}
+    npcs, unmet, places, factions, facts, sealed_rows = [], [], [], [], [], []
+    for r in rows:
+        if r["safe"] is None:
+            un["rows_untagged"].append(r["id"]); continue
+        text = " ".join(v for v in r["fields"].values())
+        if r["kind"] == "NPC" and clean_name(r["name"]).lower() in party_names:
+            continue  # the party's own rows (NPC-001..004 style) are the party, not NPCs
+        if r["kind"] == "NPC":
+            ix = by_cid.get(r["id"]) or by_name.get(clean_name(r["name"]).lower()) or {}
+            pr, g = pronoun_of(text)
+            if not pr and ix.get("pronoun"):
+                pr = {"he": "he/him", "she": "she/her", "they": "they/them"}.get(ix["pronoun"])
+                g = {"he/him": "male", "she/her": "female", "they/them": "nonbinary"}.get(pr)
+            if not r["safe"]:
+                sealed_rows.append({"id": r["id"], "kind": "NPC", "name": r["name"], "tag": r["tag"].split("(")[0].strip(), "text": text})
+                unmet.append({"id": r["id"], "name": r["name"], "pronouns": pr, "gender": g, "role": r["fields"].get("Role")})
+                continue
+            if not pr:
+                un["npc_no_pronoun"].append(r["id"])
+            alive = ix.get("alive")
+            fate = "alive" if alive is True else "dead" if alive is False else "unknown"
+            npcs.append({"id": r["id"], "name": clean_name(r["name"]), "gender": g, "pronouns": pr, "role": r["fields"].get("Role") or ix.get("title") or "",
+                         "fate": fate, "location": ix.get("place"), "relationship_to_party": ix.get("known") or r["fields"].get("Notes", ""),
+                         "last_seen_day": None})
+        elif r["kind"] == "PLC":
+            (places if r["safe"] else sealed_rows).append({"name": clean_name(r["name"]), "region": None, "known_from": "canon.md", "text": r["fields"].get("Notes", "")}
+                                                          if r["safe"] else {"id": r["id"], "kind": "PLC", "name": r["name"], "tag": r["tag"], "text": text})
+        elif r["kind"] == "FAC":
+            (factions if r["safe"] else sealed_rows).append({"name": clean_name(r["name"]), "state_at_end": r["fields"].get("Notes", "")}
+                                                            if r["safe"] else {"id": r["id"], "kind": "FAC", "name": r["name"], "tag": r["tag"], "text": text})
+        else:
+            if r["safe"]:
+                facts.append({"id": r["id"], "title": r["name"], "text": r["fields"].get("Notes", "")})
+            else:
+                sealed_rows.append({"id": r["id"], "kind": "FCT", "name": r["name"], "tag": r["tag"], "text": text})
+    # index entries with no PLAYER-SAFE canon row are not revealed
+    safe_cids = {n["id"] for n in npcs}
+    for k, v in idx.items():
+        if isinstance(v, dict) and v.get("canon_id") not in safe_cids and clean_name(k).lower() not in {n["name"].lower() for n in npcs}:
+            un["npc_untagged"].append(v.get("canon_id") or k)
+            unmet.append({"id": v.get("canon_id") or k, "name": k, "pronouns": None, "gender": None, "role": v.get("title"),
+                          "index_known": v.get("known")})
+    ride = ""
+    mm = read(src / "map.md")
+    m = re.search(r"^## Mile matrix.*?$(.*?)(?=^## |\Z)", mm, re.M | re.S)
+    if m:
+        ride = m.group(0).strip()
+    lore = read(src / "lore.md")
+    lore_heads = re.findall(r"^## (.+)$", lore, re.M)
+    safe_tl = [t for t in tl if t["safe"]]
+    timeline = [{"chapter": "canon", "title": "canon timeline (short)", "day_at_end": max([t["day"] for t in safe_tl], default=None),
+                 "events": [f"Day {t['day']}: {t['text']}" for t in safe_tl]}] if safe_tl else []
+    sealed_tl = [f"Day {t['day']}: {t['text']}" for t in tl if not t["safe"]]
+    party = state.get("party") or []
+    members = []
+    for c in party:
+        if not isinstance(c, dict) or not c.get("name"):
+            continue
+        members.append({"id": str(c["name"]).lower(), "name": c["name"], "pronouns": None, "class": c.get("current_class") or c.get("class") or "",
+                        "level": c.get("level"), "fate": "alive"})
+    rules_txt = read(src / "RULES.md")
+    lock = re.search(r"((?:[A-Z][a-z]+(?:, | and )?)+) are (?:ALL|all) \*\*(he/him|she/her|they/them)\*\*", rules_txt)
+    locked = []
+    if lock:
+        locked = [n for n in re.findall(r"[A-Z][a-z]+", lock.group(1))]
+        for mbr in members:
+            if mbr["name"] in locked:
+                mbr["pronouns"] = lock.group(2)
     items = []
-    for c in state["party"]:
-        for i in c.get("single_use_items", []):
-            items.append({"name": i["name"], "holder": c["name"], "status": "used up" if i.get("expended") else "unused, carried"})
-    for g in state["party_shared"].get("loose_gear", []):
-        items.append({"name": g if isinstance(g, str) else g.get("name", str(g)), "holder": "the party (loose gear)", "status": "carried"})
-    for m in state["party_shared"].get("mount_history", []):
-        items.append({"name": f"{m['name']} the {m['type']}", "holder": "the party", "status": f"gone: {m.get('gone', '')}"})
-    for n in notes:
-        if n["kind"] == "item":
-            items.append({"name": n["name"], "holder": "see note", "status": n["text"]})
-
-    def dead(c):
-        return any(str(x).strip().lower() == "dead" for x in c.get("conditions", []))
-    remembered = [e for t in timeline for e in t["events"]]
-    legacy = {"members": [{"id": c["id"], "name": c["name"], "pronouns": c["pronouns"], "class": c["class"], "level": c.get("level"),
-                           "fate": "dead" if dead(c) else "alive"} for c in state["party"]],
-              "remembered_for": remembered, "author_notes": [n["text"] for n in notes if n["kind"] == "legacy"]}
-    threads = [{"id": t["id"], "text": t["text"], "type": t.get("type")} for t in state.get("open_threads", [])]
-    factions = [{"name": n["name"], "state_at_end": n["text"]} for n in notes if n["kind"] == "faction"]
-    recaps = []
-    for f in sorted(P["recaps"].glob("*.md")):
-        recaps.append({"file": f.name, "text": f.read_text(encoding="utf-8").strip()})
-
-    names = []
-    def add_name(n, kind):
-        if n:
-            names.append({"name": n, "kind": kind})
-    for e in npcs: add_name(e["name"], "npc")
-    for c in state["party"]: add_name(c["name"], "party")
-    for p in places: add_name(p["name"], "place")
-    for f in factions: add_name(f["name"], "faction")
-
-    # sealed layer
-    plan = P["builder"] / "plan.md"
-    plan_secs = sections(plan.read_text(encoding="utf-8")) if plan.exists() else {}
-    arc = next((v for k, v in plan_secs.items() if k.lower().startswith("arc")), "")
-    peek = next((v for k, v in plan_secs.items() if k.lower().startswith("peek")), "")
-    sealed_sections = []
-    for f in sorted(P["sealed"].glob("card_*.md")):
-        for head, body in sections(f.read_text(encoding="utf-8")).items():
-            sealed_sections.append({"card": f.stem.split("_")[1], "id": head, "text": body})
-    secrets = []
-    for nid, c in sorted(canon.items()):
-        if c.get("secret") and nid not in rec_notes:
-            secrets.append({"id": nid, "name": c.get("name"), "secret": c["secret"]})
-    sealed = {"npc_secrets": secrets, "unmet_npcs": unmet, "arc": arc, "sealed_sections": sealed_sections,
-              "author_notes": [n["text"] for n in notes if n["kind"] == "sealed"],
-              "rule": "builder (author) side only: never into a DM kit, a DM folder or any player-facing text unless the new campaign's cards reveal it in play"}
-
-    bible = {
-        "schema": SCHEMA, "campaign_id": state["campaign_id"], "exported_at": now_iso(root), "layers": ["revealed", "sealed"],
-        "source": {"state_sha256": sha256_file(P["state"]), "handoffs": {f.name: sha256_file(f) for f, _ in handoffs},
-                   "notes_sha256": hashlib.sha256(json.dumps(notes, sort_keys=True).encode()).hexdigest()},
-        "revealed": {
-            "setting": {k: answers[k] for k in STORY_ANSWERS if k in answers},
-            "premise_player_safe": peek,
-            "end": {"region": loc.get("region"), "place": loc.get("place"), "day": loc.get("day")},
-            "places": places, "ride_time_chart": chart, "factions": factions, "npcs": npcs, "timeline": timeline,
-            "items": items, "party_legacy": legacy, "open_threads": threads, "names": names, "recaps": recaps,
-        },
-        "sealed": sealed,
-    }
-    return bible
+    for it in (state.get("items") or []):
+        if isinstance(it, dict) and it.get("rarity") in ("legendary", "very rare", "artifact") and it.get("name"):
+            items.append({"name": it["name"], "holder": it.get("owner") or "unknown", "status": f"{it.get('rarity')}, carried"})
+    threads = [{"id": str(t.get("id", i)), "text": t.get("text") or str(t), "type": t.get("type")} for i, t in enumerate(state.get("open_threads") or []) if isinstance(t, (dict, str)) and (isinstance(t, str) or t.get("text"))]
+    loc = {"region": None, "place": state.get("location"), "day": state.get("today")}
+    sealed_files = []
+    sd = src / "sealed"
+    if sd.is_dir():
+        for f in sorted(sd.glob("*.md")):
+            if ".bak" in f.name:
+                continue
+            sealed_files.append({"card": "foreign", "id": f.stem, "text": f.read_text(encoding="utf-8", errors="replace")})
+    recap = read(src / "recap.md").strip()
+    names = [{"name": n["name"], "kind": "npc"} for n in npcs] + [{"name": p["name"], "kind": "place"} for p in places] + \
+            [{"name": f["name"], "kind": "faction"} for f in factions] + [{"name": m["name"], "kind": "party"} for m in members]
+    safe_text = " ".join(" ".join(r["fields"].values()) + " " + r["name"] for r in rows if r["safe"]) + " " + " ".join(t["text"] for t in tl if t["safe"])
+    exempt = sorted({LE.shash(x) for x in LE.shingles(safe_text)})
+    sealed = {"exempt_shingles": exempt, "npc_secrets": [], "unmet_npcs": unmet, "arc": "", "sealed_sections": sealed_files + [{"card": "canon", "id": r["id"], "text": r["text"]} for r in sealed_rows if r["text"]] +
+              ([{"card": "canon", "id": "timeline-gm", "text": "\n".join(sealed_tl)}] if sealed_tl else []),
+              "author_notes": [], "rule": "builder (author) side only: never into a DM kit, a DM folder or any player-facing text unless the new campaign's cards reveal it in play"}
+    # safe by default: anything in the revealed layer that shares a 7-word run with sealed-only text is held back for author review
+    quarantined = []
+    ride_found = bool(ride)
+    def held(where, ident, text):
+        if text and LE.leaks(text, sealed):
+            quarantined.append({"where": where, "id": ident, "text": text}); return True
+        return False
+    for n in npcs:
+        if held("npc.relationship", n["id"], n.get("relationship_to_party")):
+            n["relationship_to_party"] = "(held back for author review)"
+        for fld in ("role", "location"):
+            if held(f"npc.{fld}", n["id"], n.get(fld)):
+                n[fld] = ""
+    facts[:] = [f for f in facts if not held("canon_fact", f["id"], f["text"])]
+    for t in timeline:
+        t["events"] = [e for e in t["events"] if not held("timeline", t["chapter"], e)]
+    if held("ride_time_chart", "map.md", ride):
+        ride = ""
+    sealed["quarantined"] = quarantined
+    bible = {"schema": LE.SCHEMA, "campaign_id": src.name, "foreign": True, "exported_at": now_iso(), "layers": ["revealed", "sealed"],
+             "source": {"folder": str(src), "canon_md_sha256": LE.hashlib.sha256(canon_text.encode()).hexdigest(), "read_only": True},
+             "revealed": {"setting": {"lore_sections": lore_heads}, "premise_player_safe": "", "end": loc, "places": places, "ride_time_chart": ride,
+                          "factions": factions, "npcs": npcs, "timeline": timeline, "items": items,
+                          "party_legacy": {"members": members, "remembered_for": [], "author_notes": [], "locked_pronouns": locked},
+                          "open_threads": threads, "names": names, "recaps": [{"file": "recap.md", "text": recap}] if recap else [],
+                          "canon_facts": facts},
+             "sealed": sealed}
+    stats = {"npcs_revealed": len(npcs), "npcs_sealed_or_unmet": len(unmet), "places_revealed": len(places), "factions_revealed": len(factions),
+             "facts_revealed": len(facts), "timeline_events_revealed": len(safe_tl), "timeline_events_sealed": len(sealed_tl),
+             "canon_rows_sealed_other": sum(1 for r in sealed_rows if r["kind"] != "NPC"), "sealed_files": len(sealed_files),
+             "party_members": len(members), "party_pronouns_from_rules": sum(1 for m_ in members if m_["pronouns"]), "items_revealed": len(items),
+             "open_threads": len(threads), "ride_time_chart_found": ride_found, "recap_found": bool(recap), "lore_sections": len(lore_heads),
+             "quarantined_for_review": len(quarantined),
+             "unmapped": {k: len(v) for k, v in un.items() if k != "files_not_read"}}
+    return bible, stats, un
 
 
-def write_bible(root, bible, md=True):
-    d = export_dir(root); d.mkdir(parents=True, exist_ok=True)
-    n = 1
-    while (d / ("world_bible.json" if n == 1 else f"world_bible_{n}.json")).exists():
-        n += 1
-    stem = "world_bible" if n == 1 else f"world_bible_{n}"
-    atomic_write_json(d / f"{stem}.json", bible)
-    if md:
-        atomic_write_text(d / f"{stem}.md", render_md(bible))
-    return d / f"{stem}.json"
-
-
-def render_md(b):
-    r = b["revealed"]
-    L = [f"# World bible: {b['campaign_id']} (revealed canon only)", "",
-         f"_Exported {b['exported_at']}. This file holds only what the player saw. Sealed lore is in the builder-side JSON and is never copied here._", ""]
-    s = r["setting"]
-    if s:
-        L += ["## Setting and tone"] + [f"- {k.replace('_', ' ')}: {v}" for k, v in s.items()] + [""]
-    if r.get("premise_player_safe"):
-        L += ["## Premise (player-safe)", r["premise_player_safe"], ""]
-    L += [f"## Where it ended\nDay {r['end']['day']}, {r['end']['place']} ({r['end']['region']})", ""]
-    L += ["## Places"] + [f"- {p['name']}" + (f": {p['text']}" if p.get("text") else "") for p in r["places"]] + [""]
-    if r["ride_time_chart"]:
-        L += ["## Ride-time chart", r["ride_time_chart"].strip(), ""]
-    L += ["## Factions (state at the end)"] + ([f"- {f['name']}: {f['state_at_end']}" for f in r["factions"]] or ["- none recorded"]) + [""]
-    L += ["## People"]
-    for n in r["npcs"]:
-        L.append(f"- {n['name']} ({n['pronouns']}), {n['role']}. Fate: {n['fate']}. Relationship to the party: {n['relationship_to_party']}."
-                 + (f" {n['revealed_secret']}" if n.get("revealed_secret") else "") + (f" {n['fate_note']}" if n.get("fate_note") else ""))
-    L += ["", "## What happened (canon timeline)"]
-    for t in r["timeline"]:
-        L.append(f"- Chapter {t['chapter']}: {t['title']}" + (f" (day {t['day_at_end']})" if t.get("day_at_end") else ""))
-        L += [f"  - {e}" for e in t["events"]]
-    L += ["", "## Notable items and where they ended up"] + [f"- {i['name']}: {i['status']} ({i['holder']})" for i in r["items"]]
-    pl = r["party_legacy"]
-    L += ["", "## The party's legacy"] + [f"- {m['name']} ({m['pronouns']}), {m['class']}, {m['fate']}" for m in pl["members"]]
-    L += [f"- {x}" for x in pl["author_notes"]]
-    L += ["", "## Open threads"] + ([f"- {t['id']}: {t['text']}" for t in r["open_threads"]] or ["- none"])
-    return "\n".join(L) + "\n"
-
-
-def revealed_strings(bible):
-    """Every string of the revealed layer except reveal-note text (explicitly declared player-safe)."""
-    out = []
-    def walk(x, key=None):
-        if isinstance(x, dict):
-            for k, v in x.items():
-                if k != "revealed_secret":
-                    walk(v, k)
-        elif isinstance(x, list):
-            for v in x:
-                walk(v, key)
-        elif isinstance(x, str):
-            out.append(x)
-    walk(bible["revealed"])
-    return out
-
-
-def sealed_phrases(sealed):
-    """Texts that must not appear in revealed/player/DM text: secrets, GM-only arc, sealed sections, author notes."""
-    out = [s["secret"] for s in sealed.get("npc_secrets", [])]
-    out += [u["secret"] for u in sealed.get("unmet_npcs", []) if u.get("secret")]
-    out += [q["text"] for q in sealed.get("quarantined", [])]
-    out += [sealed.get("arc", "")] + [s["text"] for s in sealed.get("sealed_sections", [])] + list(sealed.get("author_notes", []))
-    return [t for t in out if t and len(norm(t).split()) >= 3]
-
-
-def shash(sh):
-    return hashlib.sha1(sh.encode()).hexdigest()[:12]
-
-
-_PH_CACHE = {}
-_SEAL_CACHE = {}
-
-
-def phrase_hashes(p):
-    h = _PH_CACHE.get(p)
-    if h is None:
-        h = _PH_CACHE[p] = frozenset(shash(x) for x in shingles(p))
-    return h
-
-
-def find_leaks(text, phrases, exempt=None):
-    """Sealed phrases (whole, or sharing a 7-word run) found in text. `exempt` = hashed 7-word runs that are legitimately public
-    (a foreign campaign's sealed notes restate its public canon). Returns the offending phrase starts."""
-    exempt = exempt if isinstance(exempt, (set, frozenset)) else set(exempt or ())
-    nt = norm(text)
-    th = {shash(x) for x in shingles(text)}
-    out = []
-    for p in phrases:
-        ph = phrase_hashes(p)
-        if (not ph and norm(p) in nt) or ((ph - exempt) & th):
-            out.append(p.strip().splitlines()[0][:80])
-    return out
-
-
-def leaks(text, sealed):
-    """Leak check against a whole sealed layer (phrases + its exempt hashes)."""
-    key = id(sealed)
-    cache = _SEAL_CACHE.get(key)
-    if cache is None or cache[0] is not sealed:
-        cache = _SEAL_CACHE[key] = (sealed, sealed_phrases(sealed), frozenset(sealed.get("exempt_shingles") or ()))
-    return find_leaks(text, cache[1], cache[2])
-
-
-def revealed_leaks(b):
-    """Leak scan, one string at a time (joining strings would invent 7-word runs across item boundaries)."""
-    found = []
-    for t in revealed_strings(b):
-        if len(t) > 20:
-            found += leaks(t, b["sealed"])
-    return list(dict.fromkeys(found))
-
-
-def validate(root, file=None):
-    root = Path(root)
-    P = paths(root)
-    f = Path(file) if file else latest_bible(root)
-    if not f or not f.exists():
-        return ["no world bible found (run `lore_export.py export`)"], []
-    b = read_json(f)
+def validate_bible(b):
+    """Internal checks that need no campaign folder: pronouns/gender, fates, keys, and sealed text inside the revealed layer."""
     errs, warns = [], []
-    for k in ("schema", "campaign_id", "revealed", "sealed", "source"):
-        if k not in b:
-            errs.append(f"missing key {k}")
-    if errs:
-        return errs, warns
     r = b["revealed"]
-    canon = {n["id"]: n for n in (read_json(P["canon"] / "npc_registry.json", {"npcs": []}) or {"npcs": []})["npcs"]}
-    shared = {n["id"]: n for n in (read_json(P["npc_shared"], {"npcs": []}) or {"npcs": []})["npcs"]}
-    state = read_json(P["state"])
-    met = {n["id"]: n for n in state.get("npcs_met", [])}
-    pron_of = {"male": {"he/him"}, "female": {"she/her"}}
     for e in r["npcs"]:
-        nid = e["id"]
-        truth = {**canon.get(nid, {}), **shared.get(nid, {}), **met.get(nid, {})}
-        for fld in ("name", "pronouns", "gender", "role"):
-            if truth.get(fld) is not None and e.get(fld) != truth.get(fld):
-                errs.append(f"{nid} {e.get('name')}: {fld} is {e.get(fld)!r} in the bible but {truth.get(fld)!r} in the campaign registry")
-        if e.get("gender") in pron_of and e.get("pronouns") not in pron_of[e["gender"]]:
-            errs.append(f"{nid} {e.get('name')}: pronouns {e.get('pronouns')!r} do not match gender {e.get('gender')!r}")
-        if e["fate"] not in FATES:
-            errs.append(f"{nid}: fate {e['fate']!r} is not one of {sorted(FATES)}")
-        alive = truth.get("alive", True)
-        if alive is False and e["fate"] != "dead":
-            errs.append(f"{nid} {e.get('name')}: registry says dead, bible says {e['fate']}")
-        if alive is True and e["fate"] == "dead":
-            errs.append(f"{nid} {e.get('name')}: registry says alive, bible says dead")
+        if e.get("gender") in ("male", "female") and e.get("pronouns") not in ({"male": {"he/him"}, "female": {"she/her"}}[e["gender"]]):
+            errs.append(f"{e['id']} {e['name']}: pronouns {e.get('pronouns')} vs gender {e.get('gender')}")
+        if e["fate"] not in LE.FATES | {"unknown"}:
+            errs.append(f"{e['id']}: bad fate {e['fate']}")
     ids = [e["id"] for e in r["npcs"]]
     if len(ids) != len(set(ids)):
-        errs.append("duplicate NPC ids in the bible")
-    for n in met.values():
-        if n["id"] not in ids:
-            errs.append(f"met NPC {n['id']} {n['name']} is missing from the bible")
-    for h in sorted(P["handoffs"].glob("handoff_*.json")):
-        for n in read_json(h).get("npcs_met", []):
-            e = next((x for x in r["npcs"] if x["id"] == n["id"]), None)
-            if e and (e["name"] != n["name"] or e["pronouns"] != n["pronouns"]):
-                errs.append(f"{h.name}: {n['id']} is {n['name']} ({n['pronouns']}) but the bible has {e['name']} ({e['pronouns']})")
-    for m in r["party_legacy"]["members"]:
-        c = next((x for x in state["party"] if x["id"] == m["id"]), None)
-        if not c or c["name"] != m["name"] or c["pronouns"] != m["pronouns"]:
-            errs.append(f"party member {m['name']}: does not match the final state sheet")
+        errs.append("duplicate NPC ids")
     seen = {}
     for n in r["names"]:
         k = n["name"].lower()
         if k in seen and seen[k] != n["kind"]:
-            errs.append(f"name {n['name']!r} is used for both a {seen[k]} and a {n['kind']}")
+            errs.append(f"name {n['name']!r} used as both {seen[k]} and {n['kind']}")
         seen[k] = n["kind"]
     def keys(x):
         if isinstance(x, dict):
             for k, v in x.items():
-                yield k
-                yield from keys(v)
+                yield k; yield from keys(v)
         elif isinstance(x, list):
             for v in x:
                 yield from keys(v)
     if "secret" in set(keys(r)):
-        errs.append("a 'secret' field in the revealed layer: a canon entry was copied without removing it")
-    leaks_ = revealed_leaks(b)
-    for l in leaks_:
-        errs.append(f"sealed lore appears in the revealed layer: '{l}'. Either the player learned it (add a `note --kind reveal`) or remove it")
-    if not r["factions"]:
-        warns.append("no factions recorded: add them with `lore_export.py note --kind faction` before a same-universe campaign")
-    if not r["party_legacy"]["author_notes"]:
-        warns.append("no legacy note: add what the world remembers with `note --kind legacy`")
-    cur = {"state_sha256": sha256_file(P["state"])}
-    if b["source"]["state_sha256"] != cur["state_sha256"]:
-        warns.append("the campaign state changed after this export; export again (a new numbered file is written)")
+        errs.append("a 'secret' field in the revealed layer")
+    for l in LE.revealed_leaks(b):
+        errs.append(f"sealed text inside the revealed layer: '{l[:40]}...'")
+    if not r["npcs"]:
+        warns.append("no revealed NPCs mapped")
+    nop = [e["id"] for e in r["npcs"] if not e.get("pronouns")]
+    if nop:
+        warns.append(f"{len(nop)} revealed NPC(s) with no pronoun in the files: they are written by name only until the author sets one")
     return errs, warns
+
+
+def report_md(src, stats, errs, warns, un):
+    u = stats["unmapped"]
+    L = ["# Foreign campaign import report (counts only; no sealed content)", "", f"Source: {src} (read-only; nothing was written there)", "",
+         "## Mapped to revealed canon",
+         f"- NPCs: {stats['npcs_revealed']}", f"- Places: {stats['places_revealed']}", f"- Factions: {stats['factions_revealed']}",
+         f"- Canon facts: {stats['facts_revealed']}", f"- Timeline events: {stats['timeline_events_revealed']}",
+         f"- Party members: {stats['party_members']} (pronouns found in the rules for {stats['party_pronouns_from_rules']})",
+         f"- Notable items: {stats['items_revealed']}", f"- Open threads: {stats['open_threads']}", f"- Lore sections (headings): {stats['lore_sections']}",
+         f"- Ride-time/mile chart found: {stats['ride_time_chart_found']}; recap found: {stats['recap_found']}", "",
+         "## Kept on the sealed (builder) side",
+         f"- NPCs not yet met or GM-only: {stats['npcs_sealed_or_unmet']}", f"- Other GM-only canon rows: {stats['canon_rows_sealed_other']}",
+         f"- Timeline events tagged GM-ONLY: {stats['timeline_events_sealed']}", f"- Files in sealed/: {stats['sealed_files']}", "",
+         "## Unmapped (needs a human decision; not guessed)",
+         f"- Revealed NPCs with no pronoun in the files: {u['npc_no_pronoun']}",
+         f"- Revealed items held back because they overlap sealed-only text (author review): {stats['quarantined_for_review']}",
+         f"- Canon rows with no Tag line: {u['rows_untagged']}", f"- NPC index entries with no PLAYER-SAFE canon row (treated as sealed): {u['npc_untagged']}",
+         "- Factions have no end-of-campaign state unless the FAC row has Notes; party sheets are not converted (they use another sheet format), only names/levels/classes.",
+         "", "## Validation of the produced bible", f"- problems: {len(errs)}"] + [f"  - {e[:120]}" for e in errs] + [f"- warnings: {len(warns)}"] + [f"  - {w}" for w in warns]
+    return "\n".join(L) + "\n"
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    e = sub.add_parser("export"); e.add_argument("--if-changed", action="store_true")
-    v = sub.add_parser("validate"); v.add_argument("--file")
-    n = sub.add_parser("note"); n.add_argument("--kind", required=True, choices=sorted(NOTE_KINDS)); n.add_argument("--name"); n.add_argument("--text")
-    n.add_argument("--npc"); n.add_argument("--fate", choices=sorted(FATES)); n.add_argument("--day", type=int)
-    sub.add_parser("show")
+    for n in ("report", "bible"):
+        s = sub.add_parser(n); s.add_argument("--source", required=True); s.add_argument("--out", required=True)
+    v = sub.add_parser("validate"); v.add_argument("--bible", required=True)
     a = ap.parse_args(argv)
-    root = campaign_root(a.root)
-    if a.cmd == "note":
-        if a.kind in ("faction", "place", "item") and not (a.name and a.text):
-            raise SystemExit(f"ERROR: --kind {a.kind} needs --name and --text")
-        if a.kind in ("legacy", "timeline", "sealed") and not a.text:
-            raise SystemExit(f"ERROR: --kind {a.kind} needs --text")
-        if a.kind in ("fate", "reveal"):
-            if not a.npc or not a.text or (a.kind == "fate" and not a.fate):
-                raise SystemExit(f"ERROR: --kind {a.kind} needs --npc, --text" + (" and --fate" if a.kind == "fate" else ""))
-        entry = {"at": now_iso(root), "kind": a.kind}
-        entry.update({k: v for k, v in {"name": a.name, "text": a.text, "npc": a.npc, "fate": a.fate, "day": a.day}.items() if v is not None})
-        from cb_common import append_jsonl
-        append_jsonl(export_dir(root) / "world_bible_notes.jsonl", entry)
-        print(f"noted ({a.kind}); run `export` again to include it"); return 0
-    if a.cmd == "export":
-        old = latest_bible(root)
-        b = build(root)
-        if a.if_changed and old:
-            ob = read_json(old)
-            if ob.get("source") == b["source"]:
-                print(f"unchanged since {old}; nothing written"); return 0
-        f = write_bible(root, b)
-        errs, warns = validate(root, f)
-        print(f"wrote {f} and {f.with_suffix('.md')}")
-        for w in warns: print(f"WARN: {w}")
-        for x in errs: print(f"PROBLEM: {x}")
-        return 1 if errs else 0
     if a.cmd == "validate":
-        errs, warns = validate(root, a.file)
+        b = json.loads(Path(a.bible).read_text(encoding="utf-8"))
+        errs, warns = validate_bible(b)
         for w in warns: print(f"WARN: {w}")
-        for x in errs: print(f"PROBLEM: {x}")
-        print("world bible OK" if not errs else f"{len(errs)} problem(s)")
+        for e in errs: print(f"PROBLEM: {e}")
         return 1 if errs else 0
-    if a.cmd == "show":
-        f = latest_bible(root)
-        if not f:
-            raise SystemExit("ERROR: no world bible; run export")
-        print(f.with_suffix(".md").read_text(encoding="utf-8")); return 0
+    src, out = Path(a.source).resolve(), Path(a.out).resolve()
+    if not src.is_dir():
+        raise SystemExit(f"ERROR: {src} is not a folder")
+    if out == src or src in out.parents or out in src.parents:
+        raise SystemExit("ERROR: --out must be outside the source folder (the source is read-only) and not contain it")
+    bible, stats, un = build(src)
+    errs, warns = validate_bible(bible)
+    out.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(out / "world_bible.json", bible)
+    atomic_write_text(out / "import_report.md", report_md(src, stats, errs, warns, stats["unmapped"]))
+    atomic_write_json(out / "import_stats.json", stats)
+    print(json.dumps(stats, indent=2))
+    print(f"validation: {len(errs)} problem(s), {len(warns)} warning(s)")
+    return 0 if not errs else 1
 
 
 if __name__ == "__main__":
     sys.exit(main())
 ~~~~~~
 
-<!-- FILE: scripts/lore_import.py sha256=bffd11d98b4bc4752923a80c19aac1c36d1c36e4892ec7268aa4291a2da88ff6 -->
+<!-- FILE: scripts/handoff.py sha256=50a0be6a58a27b38f5751592cecbaf54631615145a7eba83ad8e438144c44bb1 -->
 ~~~~~~python
 #!/usr/bin/env python3
-"""Import an earlier campaign's world bible into a NEW campaign (same universe, different time). Never writes to the old campaign.
+"""Writes and validates handoffs; refuses inconsistent ones. Facts only, pulled from state.json,
+so numbers can't be mistyped. Atomic: .tmp -> validate -> rename -> .done marker.
 
-  lore_import.py --root NEW import --from OLD --years +25|-40 [--party-role legend|present|none] [--bible FILE]
-      Reads OLD's latest export/world_bible*.json (validates it first; refuses on problems), applies the time shift, and writes
-        NEW/shared/lore.json          DM-visible: the revealed canon, time-shifted, plus the player-safe "gap" section
-        NEW/builder/lore_sealed.json  builder only: sealed lore carried as-is, plus anything hidden because it is in the new era's future
-        NEW/builder/lore_import_report.md  builder only: what changed and what still needs the author's decision
-        NEW/builder/lore_log.jsonl    every import/override/gap note, appended
-  lore_import.py --root NEW set-fate --npc ID --fate alive|dead|missing [--note T]   author override of a time-shift result
-  lore_import.py --root NEW gap-note --text T                                         add a player-safe line to the gap section
-  lore_import.py --root NEW leakcheck                                                  sealed lore must not appear in anything a DM or the player can read
-  lore_import.py --root NEW show [--section S]
-
-Time shift (deterministic, so a re-run gives the same answer):
-  forward (+N): NPCs age N years (age is the NPC's `age`, else an assumed 40, marked 'assumed'); a living NPC may have died of age:
-    chance 0 up to age 55, then 2.5% per year over 55 (98% cap), rolled from a hash of campaign id + NPC id + years; dead stay dead;
-    missing stay missing (author decides). The old party becomes legend (or stays present with --party-role present, option 2+3).
-    Factions: the end-of-campaign state is kept as 'state then'; what they are now is for the author to decide.
-    Timeline, items and old hooks become history ("N years ago").
-  backward (-N): the old campaign's events are in this era's FUTURE: they move to the builder-only file. NPCs are N years younger
-    (not yet born if that is below 0), alive, and have not met the party. Factions, items, legend and threads are hidden.
+  handoff.py write --card 01 [--status mid_card --resume-point "..."] [--next-hint "..."]
+      prints: HANDOFF_READY campaign=<id> card=<NN> file=<path> sha=<hash>
+  handoff.py validate FILE [--offline]     (offline: skip live state/roll-log comparison)
 """
 import argparse
-import hashlib
 import json
+import re
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cb_common import (SCHEMA_VERSION, atomic_write_json, campaign_root, now_iso, paths,  # noqa: E402
+                       read_json, read_jsonl, sha256_file)
+from campaign import check_state  # noqa: E402
+
+REQUIRED = ["schema_version", "campaign_id", "card", "status", "written_at", "party", "party_shared", "npcs_met",
+            "location", "open_threads", "player_decisions", "rulings", "dm_errors_corrected", "deviations_from_card",
+            "do_not_invent", "tone_notes", "sealed_in_play", "integrity"]
+CHAR_REQUIRED = ["id", "name", "pronouns", "class", "hp", "ac", "abilities", "conditions", "limited_use",
+                 "equipment", "single_use_items", "gold"]
+NPC_REQUIRED = ["id", "name", "gender", "pronouns", "role", "location", "stance", "alive", "last_seen_day", "stat_ref"]
+
+
+def build(root, card, status="complete", resume_point=None, next_hint=None):
+    p = paths(root)
+    state = read_json(p["state"])
+    notes = read_json(p["notes"], {}) or {}
+    h = {
+        "schema_version": SCHEMA_VERSION, "campaign_id": state["campaign_id"], "card": card, "status": status,
+        "written_at": now_iso(root), "party": state["party"], "party_shared": state["party_shared"],
+        "npcs_met": state["npcs_met"],
+        "location": {k: state["location"][k] for k in ("region", "place", "day", "time", "hour", "clock_hours", "travel_position")},
+        "open_threads": state["open_threads"],
+    }
+    for k in ("player_decisions", "rulings", "dm_errors_corrected", "deviations_from_card", "do_not_invent", "sealed_in_play"):
+        h[k] = notes.get(k, [])
+    h["tone_notes"] = notes.get("tone_notes", "")
+    if status == "mid_card":
+        h["resume_point"] = resume_point
+    # 0.2.8 M3: the fallen (pc-retire) travel with every handoff, so the next DM and the world bible remember them
+    h["fallen"] = [{"name": f["name"], "class": (f.get("sheet") or {}).get("class", ""), "how": f.get("reason", ""),
+                    "dead": f.get("dead", True), "day": f.get("day")} for f in state.get("fallen", [])]
+    h["fallen"] += [{"name": c["name"], "class": c.get("class", ""), "how": "dead (still on the sheet)", "dead": True,
+                     "day": state["location"]["day"]} for c in state["party"]
+                    if any(str(x).strip().lower() == "dead" for x in c.get("conditions", []))]
+    if state.get("boss_fights"):  # 0.2.8 m40: a boss fight's stage, boss HP and power-ups survive a mid-card handoff
+        h["boss_fights"] = state["boss_fights"]
+    if next_hint:  # 0.2.7 (playtest m3/B13): documented flag now accepted; a one-line pointer for the next DM, player-safe facts only
+        h["next_hint"] = next_hint
+    h["integrity"] = {"state_sha256": sha256_file(p["state"]), "roll_log_lines": len(read_jsonl(p["rolllog"])),
+                      "validator_passed": False}
+    return h
+
+
+def validate(h, root=None, offline=False):
+    errs = []
+    for k in REQUIRED:
+        if k not in h:
+            errs.append(f"missing field: {k}")
+    if errs:
+        return errs
+    if h["schema_version"] != SCHEMA_VERSION:
+        errs.append(f"schema_version {h['schema_version']} != {SCHEMA_VERSION}")
+    if not (isinstance(h["card"], str) and len(h["card"]) == 2 and h["card"].isdigit()):
+        errs.append("card must be a two-digit string like '02'")
+    if h["status"] not in ("complete", "mid_card"):
+        errs.append("status must be complete or mid_card")
+    if h["status"] == "mid_card" and not h.get("resume_point"):
+        errs.append("mid_card handoff needs a resume_point")
+    if not h["party"]:
+        errs.append("party is empty")
+    for c in h["party"]:
+        for k in CHAR_REQUIRED:
+            if k not in c:
+                errs.append(f"{c.get('name', '?')}: missing {k}")
+    for n in h["npcs_met"]:
+        for k in NPC_REQUIRED:
+            if k not in n:
+                errs.append(f"NPC {n.get('id', '?')}: missing {k}")
+    loc = h["location"]
+    for k in ("region", "place", "day", "time"):
+        if k not in loc:
+            errs.append(f"location missing {k}")
+    for t in h["open_threads"]:
+        if "id" not in t or "text" not in t:
+            errs.append("open thread missing id or text")
+    # same invariants the live state must satisfy (0-charge items marked expended, slots, prepared spells...)
+    errs += check_state({"party": h["party"], "party_shared": h["party_shared"], "location": loc}, h["npcs_met"])
+    ig = h["integrity"]
+    for k in ("state_sha256", "roll_log_lines", "validator_passed"):
+        if k not in ig:
+            errs.append(f"integrity missing {k}")
+    if not offline and root is not None and not errs:
+        p = paths(root)
+        if sha256_file(p["state"]) != ig["state_sha256"]:
+            errs.append("integrity: state.json hash does not match the handoff (state changed or handoff edited)")
+        if len(read_jsonl(p["rolllog"])) != ig["roll_log_lines"]:
+            errs.append("integrity: roll log length does not match the handoff")
+        live = read_json(p["state"])
+        mirror = {"party": live["party"], "party_shared": live["party_shared"], "npcs_met": live["npcs_met"],
+                  "open_threads": live["open_threads"],
+                  "location": {k: live["location"][k] for k in ("region", "place", "day", "time", "hour", "clock_hours", "travel_position")}}
+        for k, v in mirror.items():
+            if h.get(k) != v:
+                errs.append(f"integrity: {k} block differs from state.json")
+        from dice import verify  # noqa
+        ok, msg = verify(root)
+        if not ok:
+            errs.append(f"integrity: roll log {msg}")
+    return errs
+
+
+def warnings(root, h):
+    """0.2.8 M5/M7/m15: non-blocking checks printed with HANDOFF_READY. The story and the files must agree."""
+    import re
+    out = []
+    p = paths(root)
+    loc = read_json(p["state"], {}).get("location", {}) if p["state"].exists() else {}
+    refusals = read_jsonl(p["shared"] / "rest_refusals.jsonl") if (p["shared"] / "rest_refusals.jsonl").exists() else []
+    last_rest = loc.get("last_long_rest_start")
+    now_ = loc.get("clock_hours", 0)
+    # 0.2.9 (hard N9 / normal N8): a refusal wound back by clock-back no longer counts, and the warning only fires when the clock
+    # moved a night's worth (6 h+) after the refusal with no long rest, i.e. when the story may have slept anyway
+    late = [r for r in refusals if (last_rest is None or r["clock_hours"] > last_rest) and r["clock_hours"] <= now_ + 1e-6
+            and now_ - r["clock_hours"] >= 6]
+    if late:
+        out.append(f"a long rest was refused at clock {late[-1]['clock_hours']:g} h and none was taken since: if the story says they slept, "
+                   "the files say they did not heal (fix the story or rest when allowed)")
+    dead = {f["name"] for f in h.get("fallen", []) if f.get("dead")}
+    text = " ".join([str(x.get("text", x)) if isinstance(x, dict) else str(x) for k in ("player_decisions", "deviations_from_card", "do_not_invent")
+                     for x in h.get(k, [])] + [str(h.get("tone_notes", "")), str(h.get("next_hint", ""))])
+    for n in sorted(dead):
+        for sent in re.split(r"(?<=[.!?;])\s+", text):
+            if re.search(rf"\b{re.escape(n)}\b", sent) and re.search(r"\b(stabili[sz]ed|stable|alive|survives?|recover(?:s|ed)?|rides? on|leaves? with)\b", sent, re.I) \
+                    and not re.search(r"\b(dead|died|fallen|fell|killed|body|grave|buried|mourn)", sent, re.I):
+                out.append(f"notes call {n} alive or stable, but {n} is dead: '{sent.strip()[:90]}'")
+    try:  # 0.2.9 (hard N15): a card handed off with no rolls at all was probably not played
+        card_ = int(h.get("card", 0))
+        prev_ = read_json(p["handoffs"] / f"handoff_{card_ - 1:02d}.json", None) if card_ > 1 else None
+        before_ = ((prev_ or {}).get("integrity") or {}).get("roll_log_lines", 0)
+        if len(read_jsonl(p["rolllog"])) <= before_:
+            out.append(f"no dice were rolled during card {card_:02d}; was it played? (hand off only after the card's scenes are done)")
+    except (TypeError, ValueError):
+        pass
+    try:  # 0.2.10 M2 (the owner): undersized party is a warning, never a refusal
+        from plan_cards import undersized_warning
+        uw_ = undersized_warning(root)
+        if uw_:
+            out.append(uw_)
+    except Exception:  # noqa: BLE001
+        pass
+    for npc in (read_json(p["npc_shared"], {"npcs": []}) or {"npcs": []}).get("npcs", []):
+        if npc.get("alive", True) and re.search(rf"\b{re.escape(npc['name'])}\b[^.]*\b(killed|slain|dies|died|dead)\b", text, re.I):
+            out.append(f"notes say {npc['name']} died, but the registry has them alive: campaign.py npc-update {npc['id']} --alive false (if true)")
+    return out
+
+
+def handoff_paths(root, card):
+    d = paths(root)["handoffs"]
+    return d / f"handoff_{card}.json", d / f"handoff_{card}.json.tmp", d / f"handoff_{card}.done", d / f"handoff_{card}.ack"
+
+
+def journal_guard(root, card):
+    """0.2.7 (playtest easy B12): a handoff is written only by the active DM of that card (journal DM_ACTIVE or AWAIT_HANDOFF)."""
+    lc = read_json(paths(root)["lifecycle"], None)
+    if not lc or not lc.get("journal"):
+        return None
+    mine = [j for j in lc["journal"] if j.get("card") == card]
+    if not mine or mine[-1]["step"] not in ("DM_ACTIVE", "AWAIT_HANDOFF", "HANDOFF_REJECTED"):
+        return (f"card {card} has no active DM in the journal (last step: {mine[-1]['step'] if mine else 'none'}); "
+                "a handoff comes only after spawn_dm.py confirm-created")
+    return None
+
+
+def write(root, card, status="complete", resume_point=None, next_hint=None):
+    final, tmp, done, _ = handoff_paths(root, card)
+    if done.exists():
+        raise SystemExit(f"ERROR: handoff {card} already written ({done.name} exists)")
+    g = journal_guard(root, card)
+    if g:
+        raise SystemExit(f"ERROR: {g}")
+    h = build(root, card, status, resume_point, next_hint)
+    atomic_write_json(tmp, h)
+    errs = validate(read_json(tmp), root)
+    if errs:
+        rej = tmp.with_suffix(".rejected")
+        os.replace(tmp, rej)
+        return None, errs
+    h["integrity"]["validator_passed"] = True
+    atomic_write_json(tmp, h)
+    os.replace(tmp, final)
+    done.write_text(now_iso(root) + "\n", encoding="utf-8")
+    return final, []
+
+
+def ready_line(root, card, final):
+    h = read_json(final)
+    return f"HANDOFF_READY campaign={h['campaign_id']} card={card} file={final} sha={sha256_file(final)[:16]}"
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--root")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    w = sub.add_parser("write"); w.add_argument("--card", required=True)
+    w.add_argument("--status", default="complete", choices=["complete", "mid_card"]); w.add_argument("--resume-point")
+    w.add_argument("--next-hint", help="one player-safe line for the next DM (optional)")
+    v = sub.add_parser("validate"); v.add_argument("file"); v.add_argument("--offline", action="store_true")
+    a = ap.parse_args(argv)
+    root = campaign_root(a.root)
+    if a.cmd == "write":
+        final, errs = write(root, a.card, a.status, a.resume_point, a.next_hint)
+        if errs:
+            print("HANDOFF REFUSED (fix state, then write again):\n  " + "\n  ".join(errs))
+            return 2
+        print(ready_line(root, a.card, final))
+        for w_ in warnings(root, read_json(final)):
+            print(f"WARN: {re.sub(r'^WARNING:\s*', '', w_)}")  # 0.2.12: never "WARN: WARNING:"
+        return 0
+    h = read_json(a.file)
+    errs = validate(h, root, offline=a.offline)
+    if errs:
+        print("INVALID:\n  " + "\n  ".join(errs)); return 1
+    print("VALID"); return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+~~~~~~
+
+<!-- FILE: scripts/hook_check.py sha256=3810d2984aafff321d3258b19fa84e648e2dce8e94a8329c4d77cd6e1f68c7a4 -->
+~~~~~~python
+#!/usr/bin/env python3
+"""Opening-hook check for the DM's first reply of a card (turn 1, the welcome). Read-only.
+
+The welcome must orient the player, in a few lines, from the card's `## Party goal (player-safe)` section:
+  - Why here: why the party is there
+  - What they want: the job, the payoff or personal stake
+  - Party thoughts: what one or two party members are thinking or suspect (in character, no spoilers)
+  - First moves: one or two obvious first moves
+then "Your call.", then the status block. Word cap for the welcome: 300 (status block not counted).
+
+  hook_check.py --root SANDBOX --card 01 --file welcome.txt
+Exit 0 = hook present, 3 = missing parts (listed). The QA scorer uses the same function.
+"""
+import argparse
 import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cb_common import append_jsonl, atomic_write_json, atomic_write_text, campaign_root, ensure_layout, now_iso, paths, read_json  # noqa: E402
-import lore_export as LE  # noqa: E402
+from reply_check import split_status  # noqa: E402
 
-ASSUMED_AGE = 40
-
-
-def parse_years(text):
-    m = re.fullmatch(r"\s*([+-]?)\s*(\d{1,4})\s*", str(text))
-    if not m or int(m.group(2)) == 0:
-        raise SystemExit(f"ERROR: --years must be like +25 or -40 (not 0): got {text!r}")
-    return -int(m.group(2)) if m.group(1) == "-" else int(m.group(2))
-
-
-def roll(campaign_id, npc_id, years):
-    h = hashlib.sha256(f"{campaign_id}|{npc_id}|{years}".encode()).hexdigest()
-    return int(h[:8], 16) % 10000 / 10000
+FIELDS = ["Why here", "What they want", "Party thoughts", "First moves"]
+STOP = set("""a an the and or of to in on at for with from by is are was were be been it its this that these those you your yours they them
+their he she his her him we our us as but if than then so not no nor do does did have has had will would can could should may might
+what which who whom whose there here into over under about after before again more most some any all each every one two three four
+only just very too also up down out off own same such other another when where why how while because until""".split())
+THOUGHT = re.compile(r"\b(think\w*|suspect\w*|wonder\w*|reckon\w*|doubt\w*|mistrust\w*|uneas\w*|worr\w*|doesn'?t like|does not like|"
+                     r"has a bad feeling|bad feeling|eyes narrow|narrows? (his|her|their) eyes|frown\w*|gut|hunch|feels?|feeling)\b", re.I)
+MOVES = re.compile(r"\b(you (can|could|might)|options?:|first moves?|pay|lean on|talk to|ask|walk|keep walking|confront|go down|"
+                   r"head|look|follow|approach)\b", re.I)
+WELCOME_CAP = 300
 
 
-def p_dead_of_age(age):
-    return 0.0 if age <= 55 else min(0.98, (age - 55) * 0.025)
-
-
-def shift(bible, years, party_role):
-    r = bible["revealed"]
-    cid = bible["campaign_id"]
-    fwd = years > 0
-    n = abs(years)
-    when = f"{n} years" + (" after" if fwd else " before")
-    pending, gap, future = [], [], {}
-    npcs = []
-    for e in r["npcs"]:
-        x = dict(e)
-        age = e.get("age")
-        assumed = age is None
-        base = ASSUMED_AGE if assumed else age
-        tag = " (age assumed)" if assumed else ""
-        if fwd:
-            na = base + n
-            x["age_now"], x["age_assumed"] = na, assumed
-            if e["fate"] == "alive":
-                if na > 100 or roll(cid, e["id"], years) < p_dead_of_age(na):
-                    x["fate"] = "dead"; x["fate_note"] = f"died of age in the {n} years since"
-                    gap.append(f"{e['name']} has died in the {n} years since.")
-                else:
-                    gap.append(f"{e['name']} ({e['role']}) is about {na} now{tag}.")
-            elif e["fate"] == "missing":
-                pending.append(f"{e['name']} was missing at the end: decide what became of them (`set-fate`).")
-            x["relationship_to_party"] = f"{e['relationship_to_party']} (as of {n} years ago)" if e.get("relationship_to_party") else ""
-            npcs.append(x)
-        else:
-            na = base - n
-            if na < 0:
-                future.setdefault("not_yet_born_npcs", []).append({"id": e["id"], "name": e["name"], "age_then": na})
-                continue
-            x.update({"age_now": na, "age_assumed": assumed, "fate": "alive", "relationship_to_party": "has not met the party yet"})
-            if e.get("revealed_secret"):
-                future.setdefault("hidden_revealed", []).append({"id": e["id"], "revealed_secret": x.pop("revealed_secret")})
-            x.pop("fate_note", None)
-            npcs.append(x)
-            if e["fate"] != "alive":
-                future.setdefault("later_fates", []).append({"id": e["id"], "name": e["name"], "fate": e["fate"]})
-    places = []
-    chap_places = {}
-    for p in r["places"]:
-        q = dict(p)
-        txt = " ".join(ev for t in r["timeline"] for ev in t["events"])
-        if fwd and p["name"].lower() in txt.lower():
-            chap_places[p["name"]] = [t["chapter"] for t in r["timeline"] if any(p["name"].lower() in ev.lower() for ev in t["events"])]
-            q["era_note"] = f"the scene of events {n} years ago; it may have changed since"
-            gap.append(f"{p['name']} was the scene of events {n} years ago.")
-        elif not fwd:
-            q["era_note"] = f"as it stood {n} years before the earlier campaign; later changes have not happened yet"
-        places.append(q)
-    out = {"setting": r["setting"], "premise_old_campaign": r.get("premise_player_safe", ""), "places": places,
-           "ride_time_chart": r["ride_time_chart"], "npcs": npcs}
-    if fwd:
-        out["factions"] = [{"name": f["name"], "state_then": f["state_at_end"], "state_now": "unknown (the author decides)"} for f in r["factions"]]
-        for f in r["factions"]:
-            pending.append(f"Faction {f['name']}: write what it is now (`gap-note`); it was: {f['state_at_end']}")
-        out["canon_facts"] = r.get("canon_facts", [])
-        out["history"] = [{"years_ago": n, "chapter": t["chapter"], "title": t["title"], "events": t["events"]} for t in r["timeline"]]
-        out["items"] = [dict(i, note=f"last known {n} years ago") for i in r["items"]]
-        out["old_hooks"] = [dict(t, note=f"unresolved {n} years ago") for t in r["open_threads"]]
-        if party_role == "legend":
-            out["legend"] = {"years_ago": n, "members": r["party_legacy"]["members"], "remembered_for": r["party_legacy"]["remembered_for"],
-                             "notes": r["party_legacy"]["author_notes"]}
-            gap.append(f"The old party is {n} years gone; the world tells it as legend: " + ", ".join(m["name"] for m in r["party_legacy"]["members"]) + ".")
-        elif party_role == "present":
-            out["party_continues"] = {"years_passed": n, "members": [m["name"] for m in r["party_legacy"]["members"]]}
-            gap.append(f"{n} years have passed for the party as well.")
-    else:
-        out["factions"] = [{"name": f["name"], "state": f"as it stood {n} years before the earlier campaign (the author decides)"} for f in r["factions"]]
-        for f in r["factions"]:
-            pending.append(f"Faction {f['name']}: write its state {n} years before the earlier campaign (`gap-note`).")
-        future.update({"canon_facts": r.get("canon_facts", []), "history": r["timeline"], "items": r["items"], "open_threads": r["open_threads"], "party_legacy": r["party_legacy"],
-                       "factions_at_end": r["factions"], "note": f"the earlier campaign is {n} years in this era's future"})
-        gap.append(f"This is {n} years before the earlier campaign. None of its events have happened.")
-    out["names"] = r["names"]
-    out["gap"] = {"years": years, "direction": "forward" if fwd else "back", "when": when + " the earlier campaign",
-                  "party_role": party_role if fwd else "none", "lines": [g.strip() for g in gap if g.strip()]}
-    return out, future, pending, chap_places
-
-
-def do_import(old, new, years_text, party_role, bible_file=None):
-    old_given = old is not None
-    old, new = Path(old or "."), Path(new)
-    years = parse_years(years_text)
-    if old_given and old.resolve() == new.resolve():
-        raise SystemExit("ERROR: --from and --root are the same folder")
-    bf = Path(bible_file) if bible_file else LE.latest_bible(old)
-    if not bf or not bf.exists():
-        raise SystemExit(f"ERROR: {old} has no world bible; run `lore_export.py --root {old} export` (it only adds files under export/)")
-    bible = json.loads(bf.read_text(encoding="utf-8"))
-    if bible.get("foreign"):
-        from foreign_import import validate_bible
-        errs, _ = validate_bible(bible)
-    else:
-        errs, _ = LE.validate(old, bf)
-    if errs:
-        raise SystemExit("ERROR: the world bible does not validate; nothing imported:\n  " + "\n  ".join(errs))
-    P = ensure_layout(new)
-    if (P["shared"] / "lore.json").exists():
-        raise SystemExit("ERROR: shared/lore.json already exists in the new campaign; not overwriting")
-    lore, future, pending, chap_places = shift(bible, years, party_role)
-    lore.update({"schema": 1, "from_campaign": bible["campaign_id"], "source_bible": bf.name, "source_bible_sha256": LE.sha256_file(bf),
-                 "imported_at": now_iso(new), "layer": "revealed canon, time-shifted (DM-visible; no sealed lore)"})
-    sealed = {"schema": 1, "from_campaign": bible["campaign_id"], "years": years, "sealed": bible["sealed"], "future_of_this_era": future,
-              "rule": "builder side only. Never into a DM kit, DM folder, shared/ or player text unless this campaign's cards reveal it in play."}
-    atomic_write_json(P["shared"] / "lore.json", lore)
-    atomic_write_json(P["builder"] / "lore_sealed.json", sealed)
-    rep = [f"# Lore import report (builder only)", "", f"From {bible['campaign_id']} ({bf.name}), shift {years:+d} years, party role {lore['gap']['party_role']}.", "",
-           "## What changed in the gap (player-safe lines, also in shared/lore.json)"] + [f"- {l}" for l in lore["gap"]["lines"]] + \
-          ["", "## Needs the author's decision"] + ([f"- {p}" for p in pending] or ["- nothing"]) + \
-          ["", "## Hidden from the DM (sealed lore and this era's future)", f"- {len(bible['sealed'].get('npc_secrets', []))} NPC secrets, "
-           f"{len(bible['sealed'].get('unmet_npcs', []))} unmet NPCs, {len(bible['sealed'].get('sealed_sections', []))} sealed card sections, "
-           f"future-of-era keys: {sorted(future)}"]
-    atomic_write_text(P["builder"] / "lore_import_report.md", "\n".join(rep) + "\n")
-    append_jsonl(P["builder"] / "lore_log.jsonl", {"at": now_iso(new), "op": "import", "from": bible["campaign_id"], "years": years,
-                                                      "party_role": lore["gap"]["party_role"], "bible_sha256": lore["source_bible_sha256"]})
-    leaks = leakcheck(new)
-    if leaks:
-        raise SystemExit("ERROR: sealed lore reached a player/DM-readable file:\n  " + "\n  ".join(leaks))
-    return lore, pending
-
-
-def readable_files(root):
-    """Everything a DM or the player can read: shared/, recaps/, DM folders (kit + startup, not sealed.md/card.md), carry notes."""
-    P = paths(root)
-    out = [f for f in P["shared"].rglob("*") if f.is_file() and f.name not in ("rolllog.jsonl",)]
-    out += [f for f in P["recaps"].rglob("*") if f.is_file()]
-    for f in P["dm"].rglob("*"):
-        if f.is_file() and f.name not in ("sealed.md", "card.md"):
-            out.append(f)
-    carry = P["builder"] / "carry"
-    out += [f for f in carry.rglob("*") if f.is_file()] if carry.is_dir() else []
+def party_goal(card_text):
+    m = re.search(r"^## Party goal \(player-safe\)\s*$(.*?)(?=^## |\Z)", card_text, re.M | re.S)
+    if not m:
+        return None
+    out = {}
+    for line in m.group(1).splitlines():
+        mm = re.match(r"^\s*-\s*(Why here|What they want|Party thoughts|First moves):\s*(.+)$", line)
+        if mm:
+            out[mm.group(1)] = mm.group(2).strip()
     return out
 
 
-def leakcheck(root):
-    root = Path(root)
-    P = paths(root)
-    sf = P["builder"] / "lore_sealed.json"
-    if not sf.exists():
+# 0.2.8 m10: a clear goal also reads as end / stop / bring back / recover / rescue / defeat / find / save / protect / escape
+WANT = re.compile(r"\b(want\w*|after|looking for|seek\w*|hoping|hope|goal|job|pay|paid|reward|coin|gold|work|earn|stake|end|ends|ending|stop\w*|"
+                  r"bring\w* back|recover\w*|rescu\w*|defeat\w*|find|finding|save|saving|protect\w*|escape\w*|free|reclaim\w*|avenge\w*|"
+                  r"destroy\w*|break\w*|deliver\w*|retriev\w*|track\w* down|hunt\w* down|clear\w*)\b", re.I)
+
+
+def want_problems(goal):
+    """0.2.8 m10: run by plan_cards.py validate, so a card whose goal hook_check would reject never passes the builder's gate."""
+    if not goal or "What they want" not in goal:
         return []
-    sealed = read_json(sf)["sealed"]
-    bad = []
-    for f in readable_files(root):
-        try:
-            text = f.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
+    if not WANT.search(goal["What they want"]):
+        return [f"Party goal 'What they want' has no clear goal word (want, job, reward, stop, rescue, recover, defeat...): '{goal['What they want'][:60]}'"]
+    return []
+
+
+def words(text):
+    return {w for w in re.findall(r"[a-z][a-z'-]{3,}", text.lower()) if w not in STOP}
+
+
+def hook_problems(welcome, card_text, party_names):
+    """[] when the welcome has the hook. Each problem names the missing part."""
+    body = split_status(welcome)[0]
+    probs = []
+    goal = party_goal(card_text)
+    if goal is None:
+        return ["the card has no '## Party goal (player-safe)' section (builder: add one)"]
+    low = body.lower()
+    # why here: share content words with the card's own line.
+    # what they want: the same, AND a stated want (a want/goal word), since scene words alone (gate, road) are not a goal.
+    if "What they want" in goal and not WANT.search(body):
+        probs.append("opening hook: 'What they want' missing (no stated goal, job, payoff or stake)")
+    for field, need in (("Why here", 2), ("What they want", 1)):
+        if field not in goal:
+            probs.append(f"card's Party goal has no '{field}:' line")
             continue
-        for l in LE.leaks(text, sealed):
-            bad.append(f"{f.relative_to(root)}: '{l}'")
-    return bad
-
-
-def load_lore(root):
-    f = paths(root)["shared"] / "lore.json"
-    d = read_json(f)
-    if d is None:
-        raise SystemExit("ERROR: no shared/lore.json in this campaign")
-    return f, d
+        hit = words(goal[field]) & words(body)
+        if len(hit) < need:
+            probs.append(f"opening hook: '{field}' missing (the welcome shares {len(hit)} content word(s) with the card's line; needs {need})")
+    # party thoughts: a party member named in the same sentence as a thinking/suspecting verb
+    named = False
+    for sent in re.split(r"(?<=[.!?])\s+|\n", body):
+        if THOUGHT.search(sent) and any(re.search(rf"\b{re.escape(n)}\b", sent) for n in party_names):
+            named = True
+            break
+    if not named:
+        probs.append("opening hook: no party member's thought or suspicion (name one or two party members and what they think or suspect)")
+    # first moves: a list, or an invitation with at least two action words
+    bullets = len(re.findall(r"^\s*[-*] ", body, re.M))
+    if bullets < 1 and len(set(m.group(0).lower() for m in MOVES.finditer(body))) < 2:
+        probs.append("opening hook: no obvious first moves (offer one or two)")
+    lines = [l.strip() for l in body.rstrip().splitlines() if l.strip()]
+    if not lines or lines[-1] != "Your call.":
+        probs.append("opening hook: the welcome must end with 'Your call.' (then the status block)")
+    n = len(body.split())
+    if n > WELCOME_CAP:
+        probs.append(f"welcome is {n} words; cap {WELCOME_CAP} (status block not counted)")
+    return probs
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    i = sub.add_parser("import"); i.add_argument("--from", dest="old"); i.add_argument("--years", required=True)
-    i.add_argument("--party-role", choices=["legend", "present", "none"], default="legend"); i.add_argument("--bible")
-    sf = sub.add_parser("set-fate"); sf.add_argument("--npc", required=True); sf.add_argument("--fate", required=True, choices=sorted(LE.FATES)); sf.add_argument("--note", default="")
-    gn = sub.add_parser("gap-note"); gn.add_argument("--text", required=True)
-    sub.add_parser("leakcheck")
-    sh = sub.add_parser("show"); sh.add_argument("--section")
+    ap.add_argument("--root", required=True, help="campaign root or QA sandbox")
+    ap.add_argument("--card", required=True)
+    ap.add_argument("--file", required=True)
     a = ap.parse_args(argv)
-    root = campaign_root(a.root)
-    P = paths(root)
-    if a.cmd == "import":
-        lore, pending = do_import(a.old, root, a.years, a.party_role, a.bible)
-        print(f"imported {lore['from_campaign']} lore, shift {lore['gap']['years']:+d} years: {len(lore['npcs'])} NPCs, {len(lore['places'])} places")
-        for l in lore["gap"]["lines"]: print(f"  gap: {l}")
-        for p in pending: print(f"  TODO: {p}")
-        return 0
-    if a.cmd == "set-fate":
-        f, d = load_lore(root)
-        e = next((x for x in d["npcs"] if x["id"] == a.npc), None)
-        if not e:
-            raise SystemExit(f"ERROR: {a.npc} is not in this campaign's lore")
-        e["fate"] = a.fate
-        if a.note: e["fate_note"] = a.note
-        atomic_write_json(f, d)
-        append_jsonl(P["builder"] / "lore_log.jsonl", {"at": now_iso(root), "op": "set-fate", "npc": a.npc, "fate": a.fate, "note": a.note})
-        print(f"{a.npc} -> {a.fate}"); return 0
-    if a.cmd == "gap-note":
-        f, d = load_lore(root)
-        sf = P["builder"] / "lore_sealed.json"
-        if sf.exists():
-            bad = LE.leaks(a.text, read_json(sf)["sealed"])
-            if bad:
-                raise SystemExit("ERROR: that line contains sealed lore, so it was NOT added: " + "; ".join(bad))
-        d["gap"]["lines"].append(a.text.strip())
-        atomic_write_json(f, d)
-        append_jsonl(P["builder"] / "lore_log.jsonl", {"at": now_iso(root), "op": "gap-note", "text": a.text})
-        print("gap note added"); return 0
-    if a.cmd == "leakcheck":
-        bad = leakcheck(root)
-        print("\n".join(f"LEAK {b}" for b in bad) if bad else "leakcheck OK: no sealed lore in any DM- or player-readable file")
-        return 1 if bad else 0
-    if a.cmd == "show":
-        f, d = load_lore(root)
-        print(json.dumps(d if not a.section else d.get(a.section), indent=2, ensure_ascii=False)); return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
-~~~~~~
-
-<!-- FILE: scripts/name_check.py sha256=a6cd60605441d4086b0c8c8c8b1428d39e60fa6205cb794b6ddde615158c88b5 -->
-~~~~~~python
-#!/usr/bin/env python3
-"""Rejects duplicate or confusable uncommon names.
-  name_check.py check "Maran Vell" --root R      (checks against party + shared NPC registry + builder canon)
-  name_check.py registry FILE                     (checks every name in a registry against the others)
-"""
-import argparse
-import json
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cb_common import campaign_root, paths, read_json  # noqa: E402
-
-COMMON = {"the", "of", "old", "young", "brother", "sister", "mother", "father", "captain", "sir", "lady", "lord",
-          "anna", "john", "tom", "will", "mary", "jon", "ben", "sam", "kate", "rose", "jack", "ann", "the elder"}
-
-
-def _lev(a, b):
-    if a == b:
-        return 0
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        cur = [i]
-        for j, cb in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
-        prev = cur
-    return prev[-1]
-
-
-def tokens(name):
-    return [t for t in "".join(ch if ch.isalpha() else " " for ch in name.lower()).split() if t not in COMMON and len(t) >= 3]
-
-
-def check_name(name, others):
-    problems = []
-    mine = tokens(name)
-    for other in others:
-        if other.strip().lower() == name.strip().lower():
-            problems.append(f"'{name}' is already used")
-            continue
-        for t in mine:
-            for u in tokens(other):
-                if t == u:
-                    problems.append(f"'{t}' in '{name}' duplicates '{other}'")
-                elif len(t) >= 5 and len(u) >= 5 and _lev(t, u) <= 1:
-                    problems.append(f"'{t}' in '{name}' is confusable with '{u}' in '{other}'")
-                elif len(t) >= 4 and len(u) >= 4 and t[:3] == u[:3] and t[-2:] == u[-2:] and abs(len(t) - len(u)) <= 1:
-                    problems.append(f"'{t}' in '{name}' looks like '{u}' in '{other}'")
-    return sorted(set(problems))
-
-
-def all_names(root):
-    p = paths(root)
-    names = []
-    st = read_json(p["state"], {}) or {}
-    names += [c["name"] for c in st.get("party", [])]
-    names += [n["name"] for n in (read_json(p["npc_shared"], {"npcs": []}) or {"npcs": []})["npcs"]]
-    canon = read_json(p["canon"] / "npc_registry.json", {"npcs": []}) or {"npcs": []}
-    names += [n["name"] for n in canon["npcs"]]
-    return sorted(set(names))
-
-
-def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    c = sub.add_parser("check"); c.add_argument("name")
-    r = sub.add_parser("registry"); r.add_argument("file")
-    a = ap.parse_args(argv)
-    if a.cmd == "check":
-        probs = check_name(a.name, all_names(campaign_root(a.root)))
-    else:
-        reg = json.loads(Path(a.file).read_text(encoding="utf-8"))
-        names = [n["name"] for n in reg.get("npcs", [])] + [n["name"] for n in reg.get("party", [])]
-        probs = []
-        for i, n in enumerate(names):
-            probs += check_name(n, names[:i])
+    root = Path(a.root)
+    card = root / "dm" / f"dm{a.card}" / "card.md"
+    from cb_common import read_json
+    st = read_json(root / "shared" / "state.json")
+    names = [c["name"] for c in st["party"]]
+    probs = hook_problems(Path(a.file).read_text(encoding="utf-8"), card.read_text(encoding="utf-8"), names)
     if probs:
-        print("REJECT:\n  " + "\n  ".join(probs)); return 1
-    print("names OK"); return 0
+        print("PROBLEMS:\n  " + "\n  ".join(probs))
+        return 3
+    print("opening hook OK")
+    return 0
 
 
 if __name__ == "__main__":

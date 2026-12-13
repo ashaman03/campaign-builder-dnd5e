@@ -1,8 +1,8 @@
 ---
 name: campaign-scripts-5
-description: Packed source of the Campaign Builder scripts, part 5 of 14. Use only on first run when the template import did not carry script files; the builder writes them to the box from here.
+description: Packed source of the Campaign Builder scripts, part 5 of 20. Use only on first run when the template import did not carry script files; the builder writes them to the box from here.
 ---
-# Campaign scripts, packed (Q2 fallback, part 5 of 14)
+# Campaign scripts, packed (Q2 fallback, part 5 of 20)
 
 Template-export fallback only. Use this ONLY if the template import did not bring the home's files (check:
 `ls $CB_HOME/scripts/campaign.py $CB_HOME/supplies/manifest.json`; `CB_HOME` defaults to `~/campaign-builder`). If the files
@@ -18,419 +18,430 @@ are there, do nothing. The normal install needs no skills at all.
 4. Run `python3 $CB_HOME/scripts/bootstrap.py check` (verifies scripts and supply sha256).
 5. Delete `$CB_HOME/skill_parts/` afterwards (it is a copy).
 
-<!-- FILE: scripts/lifecycle.py sha256=091c09dbd58ddf1790be3a5db97953b19b2a7068f5aba286758cf29dfa0a4f2a -->
+<!-- FILE: scripts/dice.py sha256=0296ebdc3032443bfcbc48d3f0221463c8a6396db67eac27d371d7977c41e419 -->
 ~~~~~~python
 #!/usr/bin/env python3
-"""Builder lifecycle journal (builder/lifecycle.json). Every step is idempotent; on wake, `resume`
-says what to do next. Steps: AWAIT_HANDOFF -> VALIDATED -> REVISING -> REVISED -> QA -> QA_PASSED -> SPAWNING -> DM_ACTIVE.
-SPAWNING and DM_ACTIVE are written ONLY by `spawn_dm.py confirm-created` after the bot really exists; `step` refuses them.
+"""Honest dice. Every roll uses the OS random source, is logged BEFORE it is printed,
+and the log is hash-chained so edits or deletions are detectable.
 
-  lifecycle.py init --campaign-id ID --cards 3
-  lifecycle.py receive --card 01        validates handoff_01 (.done required); on pass writes .ack and prints ACK line
-  lifecycle.py step STEP --card NN [--loops N] [--bot NAME]
-  lifecycle.py rollback --to QA --card NN --reason "..." [--park-bot] [--allow-state-changes] [--extra-loop "WHO approved, WHEN"]
-        sanctioned undo: moves a card back to the QA stage; archives (never deletes) dm/dmNN and the old journal.
-        From QA_FAILED after the 2 allowed QA loops, it needs --extra-loop (the owner's approval, in words) and then grants
-        2 fresh QA loops; the approval text is written into the journal.
-  lifecycle.py resume                   prints the next action (never acts twice)
-  lifecycle.py status
-  lifecycle.py campaign-end --choice extend|new ... [--options fresh|party|universe (combos with commas) --years +N --party-mode keep|restart --level N ...]
-        (0.2.5) `new` with --options carries what the player picked into a new campaign folder (see new_campaign.py)
-  lifecycle.py new-campaign-check --options party,universe [--chat-messages N --old-share PCT]   run it myself or create a fresh builder bot?
-  lifecycle.py name --title "The Salt Road" [--confirmed]    the builder's profile name, "Campaign Builder for D&D 5e - <title>"; logged in lifecycle.json
-  lifecycle.py resume [--as-bot ID]                       says STOP if this campaign was handed to another builder bot
+  dice.py roll "1d20+5" --label "Bram attack vs wolf"
+  dice.py roll "1d8+3" --label "Bram longsword damage" --for R-0004   (crit doubles dice if R-0004 was a nat 20)
+  dice.py roll "3d6" --label "Nessa Sneak Attack damage" --for R-0004  (a second damage piece on the SAME attack: its own roll,
+                                                                         its own label; up to 4 pieces per attack)
+  dice.py total R-0004                  weapon + Sneak Attack + ... for that attack, each piece listed, one sum to apply
+  dice.py roll "1d20+7" --label "Bram attack vs wolf" --who bram     (a label with the word "attack", or --attack, on a party member's roll:
+                                                                      the crit range comes from the sheet; Champion Improved Critical = 19-20)
+  dice.py roll "1d20+7" --label "Bram attack vs wolf" --crit-range 19   (explicit crit range 18-20; a crit doubles EVERY damage piece)
+  dice.py roll "2d20kh1+4" --label "Nessa Stealth (advantage)"
+  dice.py paste "1d20+3" --results 14 --label "player-rolled Perception"
+  dice.py show [-n 10]     dice.py verify
+  dice.py crit-range bram  prints the crit range on that sheet (20, or 19 with Improved Critical)
+  dice.py void --ids R-0040,R-0041 --reason "DM error: wrong target"   (0.2.7) voids rolls after a retcon: the log is never edited;
+        a hash-pinned line goes into shared/roll_voids.jsonl, and show/total/reply_check treat those ids as void
+Cite only roll ids rolled THIS turn; `reply_check.py` rejects an id from an earlier turn.
 """
 import argparse
-import os
+import hashlib
+import json
 import re
+import secrets
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cb_common import atomic_write_json, campaign_root, now_iso, paths, read_json  # noqa: E402
+from cb_common import append_jsonl, campaign_root, now_iso, paths, read_json, read_jsonl  # noqa: E402
 
-ORDER = ["EXTENDED", "PLANNED", "REVISING", "REVISED", "QA", "QA_FAILED", "QA_PASSED", "SPAWNING", "DM_ACTIVE",
-         "AWAIT_HANDOFF", "VALIDATED", "HANDOFF_REJECTED", "FINALE"]
-CONFIRM_ONLY = {"SPAWNING", "DM_ACTIVE"}  # written by spawn_dm.py confirm-created, after the bot exists
-ROLLBACK_FROM = {"QA_PASSED", "QA_FAILED", "SPAWNING", "DM_ACTIVE", "AWAIT_HANDOFF"}
-NEXT = {
-    None: {"PLANNED"},
-    "PLANNED": {"QA"},
-    "REVISING": {"REVISED"},
-    "REVISED": {"QA"},
-    "QA": {"QA_PASSED", "QA_FAILED"},
-    "QA_FAILED": {"REVISING", "QA", "BLOCKED_ON_PLAYER"},
-    "QA_PASSED": {"SPAWNING"},
-    "SPAWNING": {"DM_ACTIVE"},
-    "DM_ACTIVE": {"AWAIT_HANDOFF"},
-    "AWAIT_HANDOFF": {"VALIDATED", "HANDOFF_REJECTED"},
-    "HANDOFF_REJECTED": {"VALIDATED", "HANDOFF_REJECTED"},
-    "VALIDATED": {"REVISING", "FINALE"},
-    "ROLLBACK": {"QA"},
-    "BLOCKED_ON_PLAYER": {"REVISING", "QA"},
-    "FINALE": {"EXTENDED"},
-    "EXTENDED": {"REVISING"},
-}
-MAX_QA_LOOPS = 2
+_RNG = secrets.SystemRandom()
+TERM = re.compile(r"([+-])?\s*(?:(\d*)d(\d+)(?:(kh|kl)(\d+))?|(\d+))", re.I)
+MAX_DICE = 100
+MAX_SIDES = 1000
+MAX_RIDERS = 4  # damage pieces on one attack: weapon + Sneak Attack + smite/rider + one more
+MIN_CRIT_RANGE = 18  # 2014 PHB: Champion 19 (Improved Critical), 18 only with Superior Critical (level 15, out of table range)
 
 
-def load(root):
-    lc = read_json(paths(root)["lifecycle"])
-    if lc is None:
-        raise SystemExit("ERROR: no lifecycle.json; run init")
-    return lc
+def parse(notation):
+    s = notation.replace(" ", "")
+    if not s:
+        raise ValueError("empty notation")
+    pos, terms = 0, []
+    while pos < len(s):
+        m = TERM.match(s, pos)
+        if not m or m.end() == pos:
+            raise ValueError(f"bad notation near '{s[pos:]}'")
+        sign = -1 if m.group(1) == "-" else 1
+        if m.group(6) is not None:
+            terms.append({"kind": "mod", "sign": sign, "value": int(m.group(6))})
+        else:
+            n = int(m.group(2) or 1)
+            sides = int(m.group(3))
+            if not (1 <= n <= MAX_DICE) or not (2 <= sides <= MAX_SIDES):
+                raise ValueError("dice count or sides out of range")
+            keep = None
+            if m.group(4):
+                keep = (m.group(4).lower(), int(m.group(5)))
+                if not (1 <= keep[1] <= n):
+                    raise ValueError("keep count out of range")
+            terms.append({"kind": "dice", "sign": sign, "n": n, "sides": sides, "keep": keep})
+        pos = m.end()
+    return terms
 
 
-def last(lc):
-    return lc["journal"][-1] if lc["journal"] else None
+def double_dice(notation):
+    """Crit: double the number of dice in every dice term, modifiers unchanged."""
+    out = []
+    for t in parse(notation):
+        sign = "-" if t["sign"] < 0 else "+"
+        if t["kind"] == "mod":
+            out.append(f"{sign}{t['value']}")
+        else:
+            k = f"{t['keep'][0]}{t['keep'][1]}" if t["keep"] else ""
+            out.append(f"{sign}{t['n'] * 2}d{t['sides']}{k}")
+    s = "".join(out)
+    return s[1:] if s.startswith("+") else s
 
 
-def qa_fails(lc, card):
-    """QA_FAILED entries for the card since its last owner-approved extra loop (a rollback with --extra-loop starts a fresh count)."""
-    n = 0
-    for j in lc["journal"]:
-        if j["card"] != card:
+def evaluate(terms, forced=None):
+    """Roll the terms. forced: list of die faces (player-pasted), consumed in order."""
+    total, detail, natural = 0, [], None
+    forced = list(forced) if forced is not None else None
+    for t in terms:
+        if t["kind"] == "mod":
+            total += t["sign"] * t["value"]
+            detail.append({"mod": t["sign"] * t["value"]})
             continue
-        if j["step"] == "ROLLBACK" and j.get("extra_loop_approval"):
-            n = 0
-        elif j["step"] == "QA_FAILED":
-            n += 1
-    return n
+        faces = []
+        for _ in range(t["n"]):
+            if forced is not None:
+                if not forced:
+                    raise ValueError("not enough pasted results for the notation")
+                v = int(forced.pop(0))
+                if not (1 <= v <= t["sides"]):
+                    raise ValueError(f"pasted result {v} impossible on d{t['sides']}")
+            else:
+                v = _RNG.randint(1, t["sides"])
+            faces.append(v)
+        kept = list(faces)
+        if t["keep"]:
+            mode, k = t["keep"]
+            kept = sorted(faces, reverse=(mode == "kh"))[:k]
+        sub = sum(kept)
+        total += t["sign"] * sub
+        detail.append({"die": f"d{t['sides']}", "rolled": faces, "kept": kept})
+        if t["sides"] == 20 and len(kept) == 1 and natural is None:
+            natural = kept[0]
+    if forced:
+        raise ValueError("more pasted results than dice")
+    return total, detail, natural
 
 
-def add_step(root, step, card, **extra):
-    lc = load(root)
-    prev = last(lc)
-    prev_step = prev["step"] if prev else None
-    if prev and prev_step == step and prev["card"] == card:
-        return lc, False  # idempotent: already recorded
-    if step not in NEXT.get(prev_step, set()):
-        raise SystemExit(f"ERROR: illegal step {prev_step} -> {step} (card {card})")
-    if step == "QA_FAILED":
-        extra["loops"] = qa_fails(lc, card) + 1
-    entry = {"step": step, "card": card, "at": now_iso(root)}
-    entry.update({k: v for k, v in extra.items() if v is not None})
-    lc["journal"].append(entry)
-    if step == "DM_ACTIVE":
-        if lc.get("active_dm"):
-            lc["parked_dms"].append(lc["active_dm"]["bot"])
-        lc["active_dm"] = {"card": card, "bot": extra.get("bot") or f"dm{card}", "started": entry["at"],
-                           "confirmed": bool(extra.get("confirmed"))}
-    atomic_write_json(paths(root)["lifecycle"], lc)
-    return lc, True
+def _entry_hash(entry):
+    body = {k: v for k, v in entry.items() if k != "hash"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-
-def campaign_end(root: Path, choice: str, reason: str, add: int = 3, new_id: str | None = None) -> str:
-    """0.2.4 (player request): after the final DM's closing epilogue the player picks
-    (1) extend = keep going: more cards in THIS campaign, built on its current party, state and world;
-    (2) new = start a new campaign: a new campaign root and the whole process from the interview.
-    The old campaign's files are never deleted or moved."""
-    lc = load(root)
-    step, card = last(lc)["step"], last(lc)["card"]
-    n = int(lc["cards_total"])
-    if not (int(card) >= n and step in ("VALIDATED", "FINALE")):
-        raise SystemExit(f"ERROR: the campaign has not reached its ending (now {step} card {card}, cards_total {n}); "
-                         "campaign-end is only for after the final card's handoff is validated")
-    if step == "VALIDATED":
-        add_step(root, "FINALE", card, reason="final handoff validated")
-    try:  # 0.2.5: always export the world bible at campaign end (a new file under export/; never edits anything), in case option 3 is picked later
-        import lore_export as LE
-        b_ = LE.build(root); old_b = LE.latest_bible(root)
-        if old_b is None or read_json(old_b).get("source") != b_["source"]:
-            LE.write_bible(root, b_)
-    except SystemExit as e:
-        print(f"WARN: world bible not exported: {e}", file=sys.stderr)
-    end = paths(root)["builder"] / "campaign_end.json"
-    rec = {"choice": choice, "reason": reason, "at": now_iso(root), "from_cards_total": n}
-    if choice == "extend":
-        if add < 1:
-            raise SystemExit("ERROR: --add must be 1 or more")
-        lc = load(root)
-        lc["cards_total"] = n + add
-        atomic_write_json(P_life(root), lc)
-        add_step(root, "EXTENDED", card, reason=f"player chose keep going (+{add} cards): {reason}")
-        rec.update({"new_cards_total": n + add})
-        msg = (f"EXTENDED: cards_total {n} -> {n + add}. Write cards {n + 1:02d}..{n + add:02d} with the builder's "
-               f"plan-and-cards step, built on this campaign's party, state and world; then step REVISING --card {n + 1:02d} "
-               "and run the normal loop. This campaign's files stay as they are.")
-    else:
-        nid = new_id or f"{lc['campaign_id']}-2"
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", nid):
-            raise SystemExit(f"ERROR: bad new campaign id {nid!r}")
-        new_root = root.parent / nid
-        if new_root.exists():
-            raise SystemExit(f"ERROR: {new_root} already exists; pick another --new-id (nothing is overwritten)")
-        from cb_common import ensure_layout
-        P_new = ensure_layout(new_root)  # the standard campaign layout; no lifecycle yet (init writes it after the plan)
-        atomic_write_json(P_new["builder"] / "previous_campaign.json",
-                          {"previous_campaign": lc["campaign_id"], "previous_root": str(root), "created_at": now_iso(root),
-                           "reason": reason})
-        rec.update({"new_campaign_id": nid, "new_root": str(new_root)})
-        msg = (f"NEW CAMPAIGN {nid} at {new_root} (layout created, no lifecycle yet). Start the whole process from the interview "
-               f"(Standard/Custom first), then `lifecycle.py --root {new_root} init --campaign-id {nid} --cards N`. "
-               f"The old campaign {lc['campaign_id']} is kept untouched at {root}.")
-    old_rec = read_json(end) if end.exists() else []
-    old_rec.append(rec)
-    atomic_write_json(end, old_rec)
-    return msg
+def _log_path(root, log):
+    return Path(log) if log else paths(root)["rolllog"]
 
 
-def campaign_end_new_options(root, a):
-    """`campaign-end --choice new --options ...`: the whole carry-over (new_campaign.create). The old folder stays read-only."""
-    import types
-    lc = load(root)
-    step, card = last(lc)["step"], last(lc)["card"]
-    if not (int(card) >= int(lc["cards_total"]) and step in ("VALIDATED", "FINALE")):
-        raise SystemExit("ERROR: the campaign has not reached its ending")
-    if step == "VALIDATED":
-        add_step(root, "FINALE", card, reason="final handoff validated")
-    from new_campaign import create
-    ns = types.SimpleNamespace(options=a.options, old_root=str(root), source_folder=None, new_id=a.new_id or f"{lc['campaign_id']}-2", new_root=None,
-                               party_mode=a.party_mode, level=a.level, dead=a.dead, years=a.years, party_role=a.party_role, idea_text=a.idea_text,
-                               decision=a.decision, left=a.left, reason=a.reason, chat_messages=a.chat_messages, old_share=a.old_share, scratch=None)
-    new, chk, notes, ug, _ = create(ns)
-    end = paths(root)["builder"] / "campaign_end.json"
-    old_rec = read_json(end) if end.exists() else []
-    old_rec.append({"choice": "new", "options": a.options, "reason": a.reason, "at": now_iso(root), "new_campaign_id": ns.new_id, "new_root": str(new),
-                    "decision": chk["decision"]})
-    atomic_write_json(end, old_rec)
-    print(f"NEW CAMPAIGN {ns.new_id} at {new}. TELL THE PLAYER: {chk['line']}")
-    for n in notes: print(f"  {n}")
-    print("next: " + ("`new_campaign.py --root NEW package-build`, then `request-bot` (a fresh builder runs it; the player only opens the bot you name)"
-                      if chk["decision"] == "new_builder" else "run the interview in the new folder (`interview.py --root NEW prefill`)"))
-    return 0
+def sheet_for(root, who):
+    """The party sheet whose id or name matches `who` (case-insensitive), or None. Reads shared/state.json only."""
+    if not who or root is None:
+        return None
+    try:
+        st = read_json(paths(root)["state"])
+    except Exception:
+        return None
+    for c in (st or {}).get("party", []):
+        if who.strip().lower() in (str(c.get("id", "")).lower(), str(c.get("name", "")).lower()):
+            return c
+    return None
 
 
-def P_life(root: Path) -> Path:
-    return paths(root)["lifecycle"]
-
-def resume(lc):
-    j = last(lc)
-    n = lc["cards_total"]
-    if j is None:
-        return "write plan and cards, then: step PLANNED --card 01"
-    s, c = j["step"], j["card"]
-    nxt = f"{int(c) + 1:02d}"
-    if j.get("after_rollback"):
-        return (f"card {c} was rolled back to QA ({lc['journal'][-2].get('reason', '')}); run QA from the start. "
-                f"Re-prepare: `supplies.py pin --version <new>` if supplies changed, `plan_cards.py install ... --cards {c}` if the card "
-                f"changed, then `qa_run.py prepare --card {c}` (QA is already journaled; it archives the old sandbox)")
-    ad = lc.get("active_dm")
-    if s in ("DM_ACTIVE", "AWAIT_HANDOFF", "SPAWNING") and ad and ad.get("card") == c and not ad.get("confirmed"):
-        return (f"journal says DM for card {c} is active but no created bot was ever confirmed (older entry). Check the bot exists; "
-                f"if it does not, run `lifecycle.py rollback --to QA --card {c} --reason \"bot was never created\"`, then QA and spawn again")
-    return {
-        "PLANNED": f"run QA on card {c} (step QA --card {c})",
-        "REVISING": f"finish revising card {c}, then step REVISED --card {c}",
-        "REVISED": f"run QA on card {c}",
-        "QA": f"QA on card {c} was interrupted; rerun it from the start",
-        "QA_FAILED": (f"tell the player 'the next chapter needs a bit more work' and wait (QA failed {j.get('loops')} times). "
-                      f"If the owner approves another loop: `lifecycle.py rollback --to QA --card {c} --reason \"<fixes made>\" "
-                      f"--extra-loop \"<who approved, when>\"`"
-                      if j.get("loops", 0) >= MAX_QA_LOOPS else f"fix card {c} or the DM brief, then QA again"),
-        "BLOCKED_ON_PLAYER": "waiting on the player's guidance",
-        "QA_PASSED": (f"`spawn_dm.py prepare --card {c}` (folder + kit only), create the bot ONCE, then "
-                      f"`spawn_dm.py confirm-created --card {c} --bot-id <id>`"),
-        "SPAWNING": f"check whether the bot for card {c} exists; if yes `spawn_dm.py confirm-created --card {c} --bot-id <id>`, else create it ONCE",
-        "DM_ACTIVE": f"tell the player DM{int(c)} is ready, then step AWAIT_HANDOFF --card {c}",
-        "ROLLBACK": f"card {c} was rolled back; run QA again (step QA --card {c})",
-        "AWAIT_HANDOFF": f"idle until HANDOFF_READY for card {c} (or scan handoffs/ for handoff_{c}.done)",
-        "HANDOFF_REJECTED": f"handoff {c} was rejected; ask DM{int(c)} to fix state and rewrite (BLOCKED path)",
-        "VALIDATED": (f"finale: the final DM writes the closing epilogue and asks (1) keep going / (2) new campaign (CB-DM-CAMPAIGN-END); "
-                          f"step FINALE --card {c}, then `lifecycle.py campaign-end --choice extend|new ...`" if int(c) >= n else f"revise card {nxt} (step REVISING --card {nxt})"),
-        "FINALE": ("campaign complete: the final DM's closing epilogue asked the player (1) keep going or (2) start a new campaign. "
-                   "(1) `lifecycle.py campaign-end --choice extend --add N --reason \"<player's words>\"` adds N cards to THIS campaign; "
-                   "(2) offer the options (new_campaign.py menu: new world / same party / same world another time / mix / free text), then "
-                   "`lifecycle.py campaign-end --choice new --options <fresh|party|universe,...> --new-id <id> ...` carries the pick into a NEW folder "
-                   "and restarts from the interview with carried answers pre-filled. Nothing of the old campaign is deleted or edited"),
-        "EXTENDED": f"write and install the new cards {int(c) + 1:02d}..{n:02d}, then step REVISING --card {int(c) + 1:02d}",
-    }[s]
+def sheet_crit_range(sheet):
+    """20, or 19 when the sheet lists Improved Critical (Champion, weapon attacks)."""
+    names = {f.get("name", "") for f in (sheet or {}).get("features", [])}
+    return 19 if "Improved Critical" in names else 20
 
 
-def rollback(root, to, card, reason, park_bot=False, allow_state_changes=False, extra_loop=None):
-    """Sanctioned undo for a card that moved past QA by mistake (for example, no bot was ever created).
-    Archives dm/dmNN and the journal; deletes nothing. Refuses when a DM has really played."""
-    import shutil
-    from datetime import datetime
-    if to != "QA":
-        raise SystemExit("ERROR: rollback only supports --to QA")
+def is_crit(entry):
+    """A d20 roll is a critical hit when its natural die meets the crit range recorded on it (20 when none is recorded)."""
+    if entry.get("auto_crit"):  # automatic crit on a hit (melee attack within 5 ft of a paralysed or unconscious target)
+        return True
+    nat = entry.get("natural")
+    return nat is not None and nat >= entry.get("crit_range", 20)
+
+
+NON_ATTACK = re.compile(r"\b(save|saves|saving throw|check|initiative|death save|perception|stealth|athletics|acrobatics|insight|"
+                        r"persuasion|deception|intimidation|investigation|medicine|survival|arcana|history|religion|nature|"
+                        r"sleight|performance|animal handling|concentration|contest)\b", re.I)
+
+
+def _not_an_attack(ref):
+    """0.2.12 (easy B5): True when the referenced d20 roll was a saving throw or an ability check, not an attack."""
+    if ref.get("auto_crit") or ref.get("crit_range") or ref.get("attack"):
+        return False
+    lab = ref.get("label", "")
+    return bool(NON_ATTACK.search(lab)) and not re.search(r"\battack\b", lab, re.I)
+
+
+def record(root, notation, label, who=None, for_id=None, forced=None, log=None, source="bot", crit_range=None, attack=False,
+           auto_crit=False):
+    if not label or not label.strip():
+        raise ValueError("every roll needs a --label saying what it is for")
+    logp = _log_path(root, log)
+    entries = read_jsonl(logp)
+    crit = False
+    if for_id:
+        ref = next((e for e in entries if e["id"] == for_id), None)
+        if ref is None:
+            raise ValueError(f"--for {for_id} is not in the roll log")
+        if is_crit(ref) and not _not_an_attack(ref):  # 0.2.12 (easy B5): a nat-20 save or check never doubles damage
+            crit = True
+            if re.search(r"\b(crit|critical|doubled|x2)\b", label or "", re.I):  # 0.2.8 m38: never double twice
+                raise ValueError(f"{for_id} is a critical hit: write the normal damage dice (e.g. 1d8+3) and a plain label; "
+                                 "dice.py doubles the dice itself. Do not double them by hand")
+            orig_notation = notation
+            notation = double_dice(notation)
+        used = [e for e in entries if e.get("for") == for_id]
+        # An attack can carry several damage pieces (weapon, Sneak Attack, a smite...). Each piece is its OWN roll with its own
+        # label, so every damage number still comes from a roll. A piece may not be re-rolled: same label on the same attack is refused.
+        same = [e for e in used if e["label"].strip().lower() == (label or "").strip().lower()]
+        if same:
+            raise ValueError(f"{for_id} already has a damage roll labelled '{same[0]['label']}' ({same[0]['id']}); "
+                             "a re-roll is not allowed. A different damage piece (Sneak Attack, smite...) needs its own label")
+        if len(used) >= MAX_RIDERS:
+            raise ValueError(f"{for_id} already has {len(used)} damage pieces ({', '.join(e['id'] for e in used)}); "
+                             f"at most {MAX_RIDERS} per attack. Each damage number needs its own attack")
+    terms = parse(notation)
+    total, detail, natural = evaluate(terms, forced)
+    rng = None
+    if crit_range is not None:
+        if not (MIN_CRIT_RANGE <= crit_range <= 20):
+            raise ValueError(f"--crit-range must be {MIN_CRIT_RANGE}-20 (19 = Improved Critical)")
+        rng = crit_range
+    elif natural is not None and (attack or re.search(r"\battack\b", label, re.I)):
+        sheet = sheet_for(root, who)
+        if sheet:
+            rng = sheet_crit_range(sheet)
+    if rng is not None and rng >= 20:
+        rng = None
+    seq = len(entries) + 1
+    entry = {
+        "id": f"R-{seq:04d}", "seq": seq, "at": now_iso(root), "notation": notation, "label": label.strip(),
+        "who": who, "for": for_id, "crit": crit, "detail": detail, "natural": natural, "total": total,
+        "source": source, "prev": entries[-1]["hash"] if entries else "GENESIS",
+    }
+    if crit and for_id:
+        entry["doubled_from"] = orig_notation  # 0.2.8 m38: shown as "doubled from NdX"; new field only on crit damage
+    if rng:
+        entry["crit_range"] = rng  # only written when below 20, so older logs and hashes are unaffected
+    if auto_crit:
+        if for_id:
+            raise ValueError("--auto-crit goes on the ATTACK roll, not on a damage piece (damage pieces follow their attack with --for)")
+        if natural is None:
+            raise ValueError("--auto-crit needs a d20 attack roll")
+        entry["auto_crit"] = True  # logged, and hashed like every other field
+    entry["hash"] = _entry_hash(entry)
+    append_jsonl(logp, entry)  # log first, print after
+    return entry
+
+
+def fmt(e):
+    parts = []
+    for d in e["detail"]:
+        if "mod" in d:
+            parts.append(f"{'+' if d['mod'] >= 0 else '-'}{abs(d['mod'])}")
+        else:
+            shown = d["rolled"] if d["rolled"] == d["kept"] else f"{d['rolled']} keep {d['kept']}"
+            parts.append(f"{shown}")
+    flags = []
+    if e.get("natural") == 20:
+        flags.append("NAT 20")
+    elif is_crit(e) and not e.get("auto_crit"):
+        flags.append(f"NAT {e['natural']}: CRIT (range {e['crit_range']}-20)")
+    if e.get("natural") == 1:
+        flags.append("NAT 1")
+    if e.get("crit"):
+        flags.append("CRIT DAMAGE (dice doubled)")
+    if e.get("auto_crit"):
+        flags.append("AUTO-CRIT if it hits (paralysed or unconscious target within 5 ft)")  # 0.2.9 (hard N12)
+    if e.get("source") == "player":
+        flags.append("player roll, final")
+    f = f" [{', '.join(flags)}]" if flags else ""
+    return f"{e['id']} {e['label']}: {e['notation']} -> {' '.join(str(p) for p in parts)} = {e['total']}{f}"
+
+
+def damage_total(root, attack_id, log=None):
+    """All damage pieces rolled for one attack: (attack entry, [pieces], sum). Raises ValueError if the attack is unknown."""
+    entries = read_jsonl(_log_path(root, log))
+    atk = next((e for e in entries if e["id"] == attack_id), None)
+    if atk is None:
+        raise ValueError(f"{attack_id} is not in the roll log")
+    vd = voided(root, log)
+    if attack_id in vd:
+        raise ValueError(f"{attack_id} is void ({vd[attack_id]})")
+    pieces = [e for e in entries if e.get("for") == attack_id and e["id"] not in vd]
+    return atk, pieces, sum(e["total"] for e in pieces)
+
+
+def voids_path(root, log=None):
+    return _log_path(root, log).with_name("roll_voids.jsonl")
+
+
+def voided(root, log=None):
+    """{roll id: reason} for every voided roll (0.2.7, CB-DM-DEATH-AND-RETCON)."""
+    out = {}
+    for v in read_jsonl(voids_path(root, log)):
+        for i in v.get("ids", []):
+            out[i] = v.get("reason", "")
+    return out
+
+
+def void(root, ids, reason, log=None):
     if not (reason or "").strip():
-        raise SystemExit("ERROR: --reason is required (it goes in the journal)")
-    P = paths(root)
-    lc = load(root)
-    j = last(lc)
-    if j is None or j["card"] != card:
-        raise SystemExit(f"ERROR: last journal entry is for card {j and j['card']}, not {card}")
-    if j["step"] == "QA" and len(lc["journal"]) > 1 and lc["journal"][-2]["step"] == "ROLLBACK":
-        return None, "already rolled back; run QA"
-    if j["step"] not in ROLLBACK_FROM:
-        raise SystemExit(f"ERROR: cannot roll back from {j['step']} (allowed from {', '.join(sorted(ROLLBACK_FROM))})")
-    extra_loop = (extra_loop or "").strip() or None
-    if j["step"] == "QA_FAILED" and qa_fails(lc, card) >= MAX_QA_LOOPS and not extra_loop:
-        raise SystemExit(f"ERROR: card {card} has used its {MAX_QA_LOOPS} QA loops. Another loop needs the owner's approval: "
-                         "rerun with --extra-loop \"<who approved it and when>\" (it is written into the journal). "
-                         "Otherwise tell the player 'the next chapter needs a bit more work' and wait.")
-    if extra_loop and j["step"] != "QA_FAILED":
-        raise SystemExit("ERROR: --extra-loop only applies when the card's last step is QA_FAILED")
-    hdir = P["handoffs"]
-    if any((hdir / f"handoff_{card}{ext}").exists() for ext in (".json", ".done", ".json.tmp", ".ack")):
-        raise SystemExit(f"ERROR: handoff files exist for card {card}; a DM has played it. Not rolling back.")
-    ad = lc.get("active_dm") or {}
-    mine = ad.get("card") == card
-    if mine and ad.get("confirmed") and not park_bot:
-        raise SystemExit(f"ERROR: bot {ad.get('bot')} was confirmed as created. Pass --park-bot to park it, or leave it running.")
-    if mine and not allow_state_changes:
-        from cb_common import read_jsonl
-        started = ad.get("started")
-        newer = []
-        for ln in read_jsonl(P["state_log"]):
-            if ln.get("op") in ("init", "rebuild-party") or not started:
-                continue
-            try:
-                if datetime.fromisoformat(ln["at"]) >= datetime.fromisoformat(started):
-                    newer.append(ln["op"])
-            except Exception:
-                pass
-        if newer:
-            raise SystemExit(f"ERROR: state changed after the DM started ({len(newer)} changes, e.g. {newer[0]}). "
-                             "Pass --allow-state-changes only if you will review state.json first.")
-    arch = P["archive"] / f"rollback_{card}_{datetime.now():%Y%m%d-%H%M%S}"
-    arch.mkdir(parents=True, exist_ok=False)
-    atomic_write_json(arch / "lifecycle_before.json", lc)
-    moved = []
-    d = P["dm"] / f"dm{card}"
-    if d.exists():
-        shutil.move(str(d), str(arch / f"dm{card}"))
-        moved.append(f"dm/dm{card}")
-    if mine:
-        if ad.get("confirmed"):
-            lc["parked_dms"].append(ad["bot"])
-        lc["active_dm"] = None
-    now = now_iso(root)
-    entry = {"step": "ROLLBACK", "card": card, "at": now, "from": j["step"], "to": "QA", "reason": reason.strip(),
-             "archive": str(arch), "archived": moved}
-    if extra_loop:
-        entry["extra_loop_approval"] = extra_loop
-    lc["journal"].append(entry)
-    lc["journal"].append({"step": "QA", "card": card, "at": now, "after_rollback": True})
-    atomic_write_json(P["lifecycle"], lc)
-    atomic_write_json(arch / "note.json", {"reason": reason.strip(), "from": j["step"], "archived": moved, "at": now,
-                                           "extra_loop_approval": extra_loop})
-    return arch, (f"rolled card {card} back from {j['step']} to QA; archived {moved or 'nothing'} in {arch}"
-                  + (f"; extra QA loops granted ({extra_loop})" if extra_loop else ""))
+        raise ValueError("--reason is required (what the DM got wrong)")
+    entries = read_jsonl(_log_path(root, log))
+    have = {e["id"]: e for e in entries}
+    bad = [i for i in ids if i not in have]
+    if bad:
+        raise ValueError(f"not in the roll log: {', '.join(bad)}")
+    already = voided(root, log)
+    again = [i for i in ids if i in already]
+    if again:
+        raise ValueError(f"already void: {', '.join(again)}")
+    rec = {"at": now_iso(root), "ids": ids, "reason": reason, "log_lines": len(entries), "last_hash": entries[-1]["hash"] if entries else None}
+    append_jsonl(voids_path(root, log), rec)
+    return rec
+
+
+def verify(root, log=None):
+    """Check sequence, hash chain, entry hashes, and that each total matches its own dice."""
+    entries = read_jsonl(_log_path(root, log))
+    prev = "GENESIS"
+    for i, e in enumerate(entries, 1):
+        if e.get("seq") != i or e.get("id") != f"R-{i:04d}":
+            return False, f"sequence broken at line {i}"
+        if e.get("prev") != prev:
+            return False, f"chain broken at {e.get('id')}"
+        if _entry_hash(e) != e.get("hash"):
+            return False, f"entry edited: {e.get('id')}"
+        terms = parse(e["notation"])
+        if len(terms) != len(e["detail"]):
+            return False, f"detail does not match notation in {e['id']}"
+        tot = 0
+        for t, d in zip(terms, e["detail"]):
+            tot += t["sign"] * (t["value"] if t["kind"] == "mod" else sum(d["kept"]))
+        if tot != e["total"]:
+            return False, f"total does not match dice in {e['id']}"
+        prev = e["hash"]
+    return True, f"OK {len(entries)} rolls, chain intact"
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root")
+    ap.add_argument("--log", help="alternate roll log (QA sandbox)")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    i = sub.add_parser("init"); i.add_argument("--campaign-id", required=True); i.add_argument("--cards", type=int, required=True)
-    r = sub.add_parser("receive"); r.add_argument("--card", required=True)
-    s = sub.add_parser("step"); s.add_argument("step", choices=sorted(set(ORDER) | {"BLOCKED_ON_PLAYER"}))
-    rb = sub.add_parser("rollback"); rb.add_argument("--to", required=True); rb.add_argument("--card", required=True)
-    rb.add_argument("--reason", required=True); rb.add_argument("--park-bot", action="store_true")
-    rb.add_argument("--allow-state-changes", action="store_true")
-    rb.add_argument("--extra-loop", default="", help="the owner's approval of one more QA round, in words (who, when)")
-    s.add_argument("--card", required=True); s.add_argument("--loops", type=int); s.add_argument("--bot")
-    s.add_argument("--reason")
-    rs = sub.add_parser("resume"); rs.add_argument("--as-bot"); sub.add_parser("status")
-    nc = sub.add_parser("new-campaign-check"); nc.add_argument("--options", default="fresh"); nc.add_argument("--chat-messages", type=int)
-    nc.add_argument("--old-share", type=float); nc.add_argument("--mode", default="new-campaign", choices=["new-campaign", "mid-campaign"])
-    nm = sub.add_parser("name"); nm.add_argument("--title", required=True); nm.add_argument("--confirmed", action="store_true"); nm.add_argument("--by", default="builder")
-    ce = sub.add_parser("campaign-end", help="record the player's end-of-campaign choice after the closing epilogue")
-    ce.add_argument("--choice", required=True, choices=["extend", "new"]); ce.add_argument("--reason", required=True)
-    ce.add_argument("--add", type=int, default=3, help="extend: how many new cards to add (default 3)")
-    ce.add_argument("--new-id", help="new: id of the new campaign (default <old-id>-2)")
-    ce.add_argument("--options", help="new: fresh | party | universe, comma-separated combos (0.2.5)"); ce.add_argument("--years"); ce.add_argument("--party-mode", default="keep")
-    ce.add_argument("--level", type=int, default=1); ce.add_argument("--dead", default="error"); ce.add_argument("--party-role"); ce.add_argument("--idea-text")
-    ce.add_argument("--decision"); ce.add_argument("--chat-messages", type=int); ce.add_argument("--old-share", type=float); ce.add_argument("--left", type=float)
+    r = sub.add_parser("roll"); r.add_argument("notation"); r.add_argument("--label", required=True)
+    r.add_argument("--who"); r.add_argument("--for", dest="for_id")
+    r.add_argument("--crit-range", type=int, dest="crit_range", help="natural roll that starts a critical hit (19 = Improved Critical); default from the sheet")
+    r.add_argument("--attack", action="store_true", help="this is a weapon attack roll (a label with the word 'attack' counts too)")
+    r.add_argument("--auto-crit", action="store_true", dest="auto_crit",
+                   help="automatic critical hit if it hits (melee attack within 5 ft of a paralysed or unconscious target); logged")
+    cr = sub.add_parser("crit-range"); cr.add_argument("who")
+    p = sub.add_parser("paste"); p.add_argument("notation"); p.add_argument("--results", required=True, help="comma-separated die faces")
+    p.add_argument("--label", required=True); p.add_argument("--who")
+    s = sub.add_parser("show"); s.add_argument("-n", type=int, default=10)
+    sub.add_parser("verify")
+    sub.add_parser("count")
+    tt = sub.add_parser("total"); tt.add_argument("attack_id", help="the attack roll id, e.g. R-0031")
+    vo = sub.add_parser("void"); vo.add_argument("--ids", required=True, help="comma-separated roll ids"); vo.add_argument("--reason", required=True)
     a = ap.parse_args(argv)
     root = campaign_root(a.root)
-    P = paths(root)
-    if a.cmd == "init":
-        if P["lifecycle"].exists():
-            print("lifecycle.json exists; leaving it alone"); return 0
-        pins = sorted(p_.name for p_ in P["supplies_pinned"].iterdir()) if P["supplies_pinned"].is_dir() else []
-        atomic_write_json(P["lifecycle"], {"campaign_id": a.campaign_id, "cards_total": a.cards, "supplies_version": pins[-1] if len(pins) == 1 else None,
-                                           "active_dm": None, "journal": [], "parked_dms": []})
-        print("lifecycle initialised" + (f" (supplies {pins[0]} already pinned by the new-campaign package)" if len(pins) == 1 else "")); return 0
-    if a.cmd == "status":
-        lc = load(root)
-        print(f"campaign {lc['campaign_id']} active_dm={lc['active_dm']} parked={lc['parked_dms']}")
-        for j in lc["journal"][-8:]:
-            print(f"  {j['at']} {j['step']} card {j['card']}")
-        return 0
-    if a.cmd == "resume":
-        hf = read_json(P["builder"] / "builder_handoff.json")
-        if hf and hf.get("state") == "HANDED_OFF" and (a.as_bot or "") != hf.get("bot"):
-            print(f"STOP: this campaign was handed to builder bot {hf.get('bot')}. Do nothing here; point the player to that bot."); return 0
-        print(resume(load(root))); return 0
-    if a.cmd == "name":
-        from new_campaign import build_name
-        nm_ = build_name(a.title)
-        lc = load(root)
-        ren = lc.setdefault("renames", [])
-        if not ren or ren[-1]["name"] != nm_ or (a.confirmed and ren[-1]["status"] != "applied"):
-            ren.append({"at": now_iso(root), "title": a.title.strip(), "name": nm_, "status": "applied" if a.confirmed else "requested", "by": a.by})
-            atomic_write_json(P["lifecycle"], lc)
-        if a.confirmed:
-            print(f"rename logged as applied: {nm_}")
-        else:
-            print(f"RENAME: set your profile name to '{nm_}' (name only; keep your description and title), then run this again with --confirmed")
-        return 0
-    if a.cmd == "new-campaign-check":
-        from new_campaign import check
-        import json as _j
-        print(_j.dumps(check(root, [o.strip() for o in a.options.split(",")], a.chat_messages, a.old_share, a.mode), indent=2)); return 0
-    if a.cmd == "campaign-end":
-        if a.choice == "new" and a.options:
-            return campaign_end_new_options(root, a)
-        print(campaign_end(root, a.choice, a.reason, a.add, a.new_id)); return 0
-    if a.cmd == "rollback":
-        _, msg = rollback(root, a.to, a.card, a.reason, a.park_bot, a.allow_state_changes, a.extra_loop)
-        print(msg); return 0
-    if a.cmd == "step":
-        if a.step in CONFIRM_ONLY:
-            raise SystemExit(f"ERROR: {a.step} is written only by `spawn_dm.py confirm-created --card {a.card} --bot-id ID`, "
-                             "after the bot really exists")
-        _, added = add_step(root, a.step, a.card, loops=a.loops, bot=a.bot, reason=a.reason)
-        print(f"{a.step} card {a.card}" + ("" if added else " (already recorded)")); return 0
-    if a.cmd == "receive":
-        from handoff import handoff_paths, validate  # noqa
-        final, tmp, done, ack = handoff_paths(root, a.card)
-        lc = load(root)
-        if ack.exists():
-            print(f"ACK campaign={lc['campaign_id']} card={a.card} (already acknowledged)"); return 0
-        if not done.exists() or not final.exists():
-            print(f"NOT READY: no trusted handoff for card {a.card} (.done marker missing); ignoring any .tmp"); return 3
-        errs = validate(read_json(final), root)
-        if errs:
-            add_step(root, "HANDOFF_REJECTED", a.card, reason="; ".join(errs)[:500])
-            # never delete: move the bad handoff to archive/ so the DM can write a corrected one
-            arch = P["archive"]; arch.mkdir(parents=True, exist_ok=True)
-            k = 1 + len(list(arch.glob(f"handoff_{a.card}.rejected_*.json")))
-            os.replace(final, arch / f"handoff_{a.card}.rejected_{k}.json")
-            os.replace(done, arch / f"handoff_{a.card}.rejected_{k}.done")
-            print(f"HANDOFF REJECTED, no ACK sent (moved to archive/handoff_{a.card}.rejected_{k}.json):\n  "
-                  + "\n  ".join(errs)); return 1
-        add_step(root, "VALIDATED", a.card)
-        line = f"ACK campaign={lc['campaign_id']} card={a.card}"
-        ack.write_text(now_iso(root) + " " + line + "\n", encoding="utf-8")
-        print(line); return 0
+    try:
+        if a.cmd == "roll":
+            print(fmt(record(root, a.notation, a.label, a.who, a.for_id, log=a.log, crit_range=a.crit_range, attack=a.attack, auto_crit=a.auto_crit)))
+        elif a.cmd == "crit-range":
+            sheet = sheet_for(root, a.who)
+            if sheet is None:
+                raise ValueError(f"no party member '{a.who}' in the state")
+            r_ = sheet_crit_range(sheet)
+            print(f"{sheet['name']}: crit on {r_}-20" if r_ < 20 else f"{sheet['name']}: crit on 20")
+        elif a.cmd == "paste":
+            faces = [int(x) for x in a.results.split(",") if x.strip()]
+            print(fmt(record(root, a.notation, a.label, a.who, forced=faces, log=a.log, source="player")))
+        elif a.cmd == "show":
+            vd = voided(root, a.log)
+            for e in read_jsonl(_log_path(root, a.log))[-a.n:]:
+                print(fmt(e) + (f"  [VOID: {vd[e['id']]}]" if e["id"] in vd else ""))
+        elif a.cmd == "void":
+            ids = [x.strip() for x in a.ids.split(",") if x.strip()]
+            void(root, ids, a.reason, a.log)
+            print(f"VOID {', '.join(ids)}: {a.reason} (the roll log is unchanged; the void is logged in roll_voids.jsonl). "
+                  "Re-roll what the corrected situation needs, with new ids")
+        elif a.cmd == "total":
+            atk, pieces, tot = damage_total(root, a.attack_id, a.log)
+            if not pieces:
+                print(f"{atk['id']} has no damage rolls yet")
+                return 0
+            for e in pieces:
+                print(fmt(e))
+            print(f"TOTAL damage for {atk['id']}: {tot} ({len(pieces)} piece{'s' if len(pieces) != 1 else ''}"
+                  + (", critical hit: every piece's dice were doubled" if is_crit(atk) else "") + ")")
+        elif a.cmd == "count":
+            print(len(read_jsonl(_log_path(root, a.log))))
+        elif a.cmd == "verify":
+            ok, msg = verify(root, a.log)
+            print(msg)
+            return 0 if ok else 1
+    except ValueError as ex:
+        print(f"ERROR: {ex}", file=sys.stderr)
+        return 2
+    return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
 ~~~~~~
 
-<!-- FILE: scripts/lookup.py sha256=0a54bc482fc874ff5deeccc921227dddcee8eed32258071caab3d9edb40ad50c -->
+<!-- FILE: scripts/difficulty.py sha256=74a60d00385f406fe8e2b71c6297336c904302445984b6c2c7eb644523f511d3 -->
 ~~~~~~python
 #!/usr/bin/env python3
-"""Returns ONE sealed section for the DM, and records that it was opened. The DM may only open headings
-its own card points to (`lookup gm HEADING` lines in dm/dmNN/card.md).
+"""Fight difficulty (0.2.6, the owner 9:47 PM): the campaign's difficulty tier, settings.json "difficulty_tier".
 
-  lookup.py --dm dm02 gm FIGHT_02_A
+Interview question `difficulty_tier` (Standard and Custom): easy / normal / hard / brutal (default hard). Free-text synonyms map
+("deadly", "punishing", "lethal" -> brutal; "challenging", "tough" -> hard; "medium", "standard" -> normal; "casual", "gentle" -> easy).
+Each tier maps to DMG 2014 encounter bands (party size x per-character XP thresholds, group multiplier):
+
+  tier     regular fights        set pieces (sealed fight line "set_piece": true or "boss": true)
+  easy     Easy (Medium ok)      Medium or Hard
+  normal   Medium or Hard        Hard or Deadly
+  hard     Hard (Medium ok)      Deadly
+  brutal   Hard or Deadly        Deadly
+Tolerance: across the campaign at least half of the regular fights sit in the tier's main band (easy: Easy, normal: Medium,
+hard: Hard; brutal: Hard or Deadly). Winnable: no fight ever exceeds 1.3 x the Deadly threshold, a card with 2+ fights is never all
+Deadly, and every sealed fight lists its clever-play levers and a winnable path (plan_cards.py validate checks all of it).
+
+Staged boss fights (0.2.7, the owner 2026-12-12 "lets add stages to boss fights to make it longer"): every set piece / boss fight
+is written as stages in its fight line ("stages": [...]) when settings.json has "staged_bosses": true (all campaigns from 0.2.7).
+  tier     stages   each stage's roster        whole fight (new foes + fresh pools, adjusted XP)
+  easy     2        Easy, Medium or Hard       at least 1.0 x Hard, at most 1.2 x Deadly        (0.2.8 D1: was 0.75 x Deadly, Medium/Hard)
+  normal   2        Hard or Deadly             at least 1.0 x Deadly, at most 1.4 x Deadly      (0.2.9 the owner: was 1.3-1.8)
+  hard     3        Hard or Deadly             at least 1.6 x Deadly, at most 1.8 x Deadly      (0.2.9 the owner: floor was 1.4; stage 1 <= 1.0 x Deadly)
+  brutal   3        Deadly (<= 1.3 x Deadly)   at least 1.9 x Deadly, at most 2.6 x Deadly
+0.2.8 D11 (the owner): an AUTOMATIC boss power-up at each stage change when the party is smashing the boss (POWERUP_RULE, POWERUP_TABLE,
+LOOT_UPGRADES below; campaign.py boss-stage applies it, campaign.py boss-loot reads the loot upgrade). A boost counts against the ceiling.
+0.2.9 (the owner): smashing = party HP plus healing and spell slots used (no round test); no power-up on easy; boosts may go 20% over
+the ceiling; a boss too thin on HP for the next stage heals up to that stage's minimum (a logged boost, counted the same way).
+Each stage sits in the tier's set-piece band (the same band a single 0.2.6 set piece used), and the floor is well above one
+set piece, so the staged boss is longer (the 0.2.7 simulations check this with dice.py).
+A stage's roster = its new foes + foes carried over from earlier stages; no single stage ever passes 1.3 x Deadly. The whole-fight
+ceiling stays under the DMG 2014 adventuring-day budget (about 3 x Deadly per day at levels 1-5), so a staged boss with no rest
+between stages is still winnable. Staggered groups belong to the stage they arrive in (a regular fight may not stagger groups).
+
+  difficulty.py --root R show
+  difficulty.py --root R set brutal --by "player's words"    (logged in shared/settings_log.jsonl)
+  difficulty.py parse "make it punishing"                    -> brutal
 """
 import argparse
 import re
@@ -440,49 +451,236 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cb_common import append_jsonl, atomic_write_json, campaign_root, now_iso, paths, read_json  # noqa: E402
 
-POINTER = re.compile(r"lookup gm ([A-Z0-9_]+)")
+TIERS = {
+    "easy":   {"regular": ("easy", "medium"), "set_piece": ("medium", "hard"), "main": ("easy",)},
+    "normal": {"regular": ("medium", "hard"), "set_piece": ("hard", "deadly"), "main": ("medium",)},
+    "hard":   {"regular": ("medium", "hard"), "set_piece": ("deadly",), "main": ("hard",)},
+    "brutal": {"regular": ("hard", "deadly"), "set_piece": ("deadly",), "main": ("hard", "deadly")},
+}
+DEFAULT = "hard"
+STAGES = {"easy": 2, "normal": 2, "hard": 3, "brutal": 3}
+STAGE_BANDS = {"easy": ("easy", "medium", "hard"), "normal": ("hard", "deadly"), "hard": ("hard", "deadly"), "brutal": ("deadly",)}
+LEGACY_TOTAL_CEILING = {"brutal": 2.6}  # 0.2.12: campaigns pinned before 0.2.12 keep the old brutal ceiling, so their written cards still revise
+STAGE1_BANDS = {"brutal": ("hard", "deadly")}  # 0.2.12 (item 7): on brutal, stage 1 may be Hard (later stages stay Deadly), so a straight-in party
+                                          # is not ground down before stage 2 (the fighter style won 22% of brutal days on 0.2.11)
+TOTAL_CEILING = {"easy": 1.2, "normal": 1.4, "hard": 1.8, "brutal": 2.25}  # 0.2.9 (owner, decision 1): normal 1.4 (was 1.8); 0.2.12 (item 7): brutal 2.25 (was 2.6)  # x the Deadly threshold, whole staged fight
+TOTAL_FLOOR = {"easy": ("hard", 1.0), "normal": ("deadly", 1.0), "hard": ("deadly", 1.6), "brutal": ("deadly", 1.9)}  # 0.2.9 (owner, decisions 8-9)  # (threshold, factor): the whole staged fight is at least this, well above one set piece, so it is longer
+DESCRIBE = {
+    "easy": "Easy fights (DMG Easy, some Medium); set pieces Medium or Hard",
+    "normal": "Normal fights (DMG Medium or Hard); set pieces Hard or Deadly",
+    "hard": "Hard fights (DMG Hard, some Medium); set pieces Deadly",
+    "brutal": "Brutal fights (DMG Hard or Deadly); set pieces Deadly (stage 1 may be Hard), each stage never over 1.3x Deadly; always winnable. For experienced players",
+}
+STAGE1_MAX = {"hard": 1.0}  # 0.2.8 D2: on hard, stage 1 alone is at most this x the Deadly threshold (straight-in wipes in stage 1)
+EASY_MAX_HARD_STAGES = 1  # 0.2.8 D1: on easy, at most one stage roster may sit in the Hard band (0.2.9: an error, was a note)
+STAGE_WINDOW_MIN_HP_PER_LEVEL = 8  # 0.2.8 D3: a stage that ends on a boss HP trigger should give the party at least 8 x level HP to chew
+                                   # through (L3: 24, L5: 40); below that, add fresh_hp or move the trigger (warning)
+GUARD_CAP_PER_LEVEL = 8  # 0.2.12 (N-R4-4 / hard N1): the stage guard holds from the moment a stage starts to the end of its first full
+                         # round, and throws away at most 8 x level damage per stage change (was 4: focus fire ended stage 1 in round 1)
+GUARD_HP_PER_LEVEL = 4  # 0.2.9: guarded HP counted per stage change in the whole-fight XP (the expected loss; r4 sims lost 0-13 per change); that
+                        # guarded HP is counted in the whole-fight XP (plan_cards.guard_xp), so the budget sees it
+POWERUP_CEILING_ROOM = 0.20  # 0.2.9 (owner, decision 10): boosts (the HP-floor heal too) may go up to 20% over the tier's ceiling
+POWERUP_OFF_TIERS = {"easy"}  # 0.2.9 (owner, decision 6): no automatic power-up (and no HP-floor heal) on easy
+CRIT_WARN = True  # 0.2.8 D1: validate warns when one foe's max crit (dice doubled + riders) >= the frailest PC's max HP
+
+# ---------- 0.2.8 D11 (the owner 2026-12-12 1:06 PM): automatic boss power-up at stage transitions ----------
+# Automatic, never a player or DM choice. At each stage change campaign.py boss-stage checks how the fight is going. If the party
+# is smashing the boss (all three below), a boost is rolled on POWERUP_TABLE with dice.py (logged roll id). Otherwise the stage
+# stays normal. Every boost is logged in state.json boss_fights[FIGHT].powerups and raises the end loot (LOOT_UPGRADES).
+POWERUP_RULE = {  # 0.2.9 (owner, decision 5): party HP plus healing and spell slots used; the round test is gone
+    "min_party_hp_pct": 60,   # living party HP now / living party FULL max HP (life drain counts as missing HP), at least this
+    "no_pc_at_zero": True,    # no PC at 0 HP (dying or dead) right now
+    "max_healing_pct": 25,    # HP healed during this fight (spells, potions, Hit Dice) at most this % of the party's full max HP
+    "max_slots_used_pct": 50, # spell slot levels spent since the fight began at most this % of the slot levels the party had then
+}
+# xp_pct: what the boost is worth, as a share of the next stage's roster XP. It counts against the tier's whole-fight
+# ceiling plus POWERUP_CEILING_ROOM (0.2.9: 20% over it): a boost that would pass that is not offered (none fit -> none).
+POWERUP_TABLE = [
+    {"id": "temp_hp", "text": "the boss gains temporary HP equal to a quarter of its HP maximum", "xp_pct": 0.15},
+    {"id": "ac_2", "text": "the boss gains +2 AC until the fight ends", "xp_pct": 0.15},
+    {"id": "resistance", "text": "the boss gains resistance to the damage type the party has dealt most (DM states it in narration)", "xp_pct": 0.10},
+    {"id": "extra_action", "text": "the boss takes one extra action at the end of each round (one attack or a lair effect, never a second turn of spells)", "xp_pct": 0.25},
+    {"id": "minion", "text": "one extra minion joins: the weakest foe type already on the stage roster (one more of it)", "xp_pct": 0.20},
+    {"id": "heal", "text": "the boss regains HP equal to 2 x the party level + its CON modifier, once, at the stage change", "xp_pct": 0.10},
+]
+# Loot upgrade by the number of boosts that fired in the fight (applies on top of the card's written rewards).
+LOOT_UPGRADES = [
+    (0, "card rewards as written"),
+    (1, "+50% coin and one extra consumable (a potion of healing, or a spell scroll of level 1)"),
+    (2, "double coin and one uncommon magic item from the SRD (DM picks one that suits the party)"),
+    (3, "double coin, one uncommon magic item, and one extra consumable for each boost past the second"),
+]
 
 
-def allowed(root, dm):
-    card = paths(root)["dm"] / dm / "card.md"
-    if not card.exists():
-        raise SystemExit(f"ERROR: {card} not found")
-    return set(POINTER.findall(card.read_text(encoding="utf-8"))), card
+def slot_levels(party, used=False):
+    """Total spell slot levels the living party has (used=False: maximum; used=True: spent)."""
+    out = 0
+    for c in party:
+        if any(str(x).strip().lower() == "dead" for x in c.get("conditions", [])):
+            continue
+        for lv, sl in (c.get("spell_slots") or {}).items():
+            try:
+                out += int(lv) * int(sl.get("used" if used else "max", 0))
+            except (TypeError, ValueError):
+                pass
+    return out
 
 
-def section(text, heading):
-    m = re.search(rf"^## {re.escape(heading)}\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
-    return m.group(1).strip() if m else None
+def powerup_check(party, fight=None):
+    """0.2.9: party = state.json party list; fight = the boss_fights record (its "start" snapshot and "healing" counter).
+    Returns (smashing: bool, facts: dict). The dead count as at 0 HP. Smashing = party HP >= 60% of full max HP, nobody at 0,
+    healing during the fight <= 25% of full max HP, and spell slot levels spent since the fight began <= 50% of what it had."""
+    fight = fight or {}
+    alive = [c for c in party if not any(str(x).strip().lower() == "dead" for x in c.get("conditions", []))]
+    cur = sum(c["hp"]["cur"] for c in alive)
+    mx = sum(c["hp"]["max"] + c["hp"].get("drained", 0) for c in alive) or 1  # 0.2.9 (hard N11): drained max HP counts as missing
+    pct = round(100.0 * cur / mx, 1)
+    down = [c["name"] for c in party if c["hp"]["cur"] <= 0]
+    start = fight.get("start") or {}
+    healed = int(fight.get("healing", 0))
+    heal_pct = round(100.0 * healed / mx, 1)
+    had = start.get("slot_levels_left")
+    spent_now = slot_levels(party, used=True)
+    spent = max(0, spent_now - start.get("slot_levels_used", spent_now))
+    slots_pct = round(100.0 * spent / had, 1) if had else 0.0
+    facts = {"party_hp_pct": pct, "pcs_at_zero": down, "healing_hp": healed, "healing_pct": heal_pct,
+             "slot_levels_spent": spent, "slots_used_pct": slots_pct}
+    R = POWERUP_RULE
+    ok = (pct >= R["min_party_hp_pct"] and (not down or not R["no_pc_at_zero"])
+          and heal_pct <= R["max_healing_pct"] and slots_pct <= R["max_slots_used_pct"])
+    return ok, facts
 
 
-def open_sealed(root, dm, heading):
-    ok, card = allowed(root, dm)
-    if heading not in ok:
-        raise SystemExit(f"ERROR: {heading} is not referenced by {dm}'s card; refusing")
-    num = dm[-2:]
-    sealed = paths(root)["dm"] / dm / "sealed.md"
-    if not sealed.exists():
-        raise SystemExit(f"ERROR: no sealed file for {dm}")
-    body = section(sealed.read_text(encoding="utf-8"), heading)
-    if body is None:
-        raise SystemExit(f"ERROR: heading {heading} not found in sealed file")
-    append_jsonl(paths(root)["sealed_opened"], {"at": now_iso(root), "dm": dm, "heading": heading})
-    notes_p = paths(root)["notes"]
-    notes = read_json(notes_p, {}) or {}
-    notes.setdefault("sealed_in_play", [])
-    if heading not in notes["sealed_in_play"]:
-        notes["sealed_in_play"].append(heading)
-        atomic_write_json(notes_p, notes)
-    return body
+def powerup_why_not(facts):
+    R = POWERUP_RULE
+    why = []
+    if facts["party_hp_pct"] < R["min_party_hp_pct"]:
+        why.append(f"party at {facts['party_hp_pct']:g}% HP (< {R['min_party_hp_pct']}%)")
+    if facts["pcs_at_zero"]:
+        why.append(f"{', '.join(facts['pcs_at_zero'])} at 0 HP")
+    if facts["healing_pct"] > R["max_healing_pct"]:
+        why.append(f"{facts['healing_hp']} HP healed this fight ({facts['healing_pct']:g}% > {R['max_healing_pct']}%)")
+    if facts["slots_used_pct"] > R["max_slots_used_pct"]:
+        why.append(f"{facts['slots_used_pct']:g}% of spell slot levels spent (> {R['max_slots_used_pct']}%)")
+    return why
+
+
+NO_REPEAT = {"temp_hp", "resistance", "ac_2", "extra_action", "minion", "heal"}  # 0.2.11 (owner, N13: "No double stack same bonus for bosses"):
+# no boost type twice in one fight. An hp_floor heal also rules out "heal" (see powerup_options).
+MINION_SKIP_AT = 4  # 0.2.9 (normal rec. 1): no extra minion when the stage already has this many creatures or more
+
+
+def powerup_options(headroom_xp=None, stage_xp=None, fired=(), stage_creatures=0, boss_can_reach=True):
+    """Boosts that still fit under the ceiling (+20% room is in headroom_xp). headroom_xp/stage_xp None = unknown (all offered).
+    0.2.11: no boost type twice in one fight (all six types), and no "heal" after an hp_floor heal; no minion when the stage already has 4+ creatures; no extra action when the boss
+    can't reach anyone."""
+    fired = set(fired)
+    if "hp_floor" in fired:  # 0.2.11: a floor heal already happened, so the random pick never adds "heal"
+        fired.add("heal")
+    out = []
+    for p in POWERUP_TABLE:
+        if p["id"] in NO_REPEAT and p["id"] in fired:
+            continue
+        if p["id"] == "minion" and stage_creatures >= MINION_SKIP_AT:
+            continue
+        if p["id"] == "extra_action" and not boss_can_reach:
+            continue
+        if headroom_xp is not None and stage_xp is not None and p["xp_pct"] * stage_xp > headroom_xp:
+            continue
+        out.append(p)
+    return out
+
+
+def loot_upgrade(n):
+    n = max(0, int(n))
+    best = LOOT_UPGRADES[0][1]
+    for k, text in LOOT_UPGRADES:
+        if n >= k:
+            best = text
+    if n > 3:
+        best += f" ({n - 2} extra consumables)"
+    return best
+
+
+SYN = [  # checked in order; first match wins
+    ("brutal", r"brutal|deadly|punishing|lethal|merciless|savage|nightmare|very hard|extreme|insane|unforgiving|hardcore|\b4\b"),
+    ("easy", r"\beasy\b|casual|gentle|relaxed|forgiving|story mode|\blight\b|\blow\b|beginner|\b1\b"),
+    ("normal", r"normal|medium|standard|moderate|average|balanced|middle|\b2\b"),
+    ("hard", r"\bhard\b|challenging|tough|difficult|real challenge|\b3\b"),
+]
+NEG = re.compile(r"\b(not|no|never|don'?t|nothing|without|isn'?t)\b[^.,;]{0,20}$")
+
+
+def parse_tier(text):
+    """Map an answer to easy|normal|hard|brutal. Raises ValueError when unclear or when the only match is negated ('not brutal')."""
+    s = " ".join(str(text or "").lower().replace("’", "'").split())
+    if s in TIERS:
+        return s
+    hits = []
+    for tier, rx in SYN:
+        for m in re.finditer(rx, s):
+            if NEG.search(s[:m.start()]):
+                continue  # "not too brutal" does not pick brutal
+            hits.append((m.start(), tier))
+    tiers = {t for _, t in hits}
+    if len(tiers) == 1:
+        return tiers.pop()
+    if len(tiers) > 1:
+        raise ValueError(f"'{text}' names more than one difficulty ({', '.join(sorted(tiers))}); ask: easy, normal, hard or brutal?")
+    raise ValueError(f"could not read a difficulty (easy, normal, hard or brutal) from '{text}'; ask again")
+
+
+def staged_required(root):
+    """True for campaigns made from 0.2.7 on (settings.json "staged_bosses": true)."""
+    return bool((read_json(Path(root) / "settings.json", {}) or {}).get("staged_bosses"))
+
+
+def get_tier(root):
+    """settings.json difficulty_tier; None for campaigns made before 0.2.6 (no tier check for them)."""
+    v = (read_json(Path(root) / "settings.json", {}) or {}).get("difficulty_tier")
+    return v if v in TIERS else None
+
+
+def is_set_piece(fight):
+    return bool(fight.get("set_piece") or fight.get("boss"))
+
+
+def allowed(tier, fight):
+    return TIERS[tier]["set_piece" if is_set_piece(fight) else "regular"]
+
+
+def set_tier(root, value, by):
+    t = parse_tier(value)
+    p = Path(root) / "settings.json"
+    s = read_json(p, {}) or {}
+    before = s.get("difficulty_tier")
+    s["difficulty_tier"] = t
+    atomic_write_json(p, s)
+    append_jsonl(paths(root)["shared"] / "settings_log.jsonl", {"at": now_iso(root), "key": "difficulty_tier", "before": before, "after": t, "by": by})
+    return before, t
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root"); ap.add_argument("--dm", required=True)
+    ap.add_argument("--root")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    g = sub.add_parser("gm"); g.add_argument("heading")
+    sub.add_parser("show")
+    st = sub.add_parser("set"); st.add_argument("tier"); st.add_argument("--by", required=True)
+    pa = sub.add_parser("parse"); pa.add_argument("text")
     a = ap.parse_args(argv)
-    print(open_sealed(campaign_root(a.root), a.dm, a.heading)); return 0
+    try:
+        if a.cmd == "parse":
+            print(parse_tier(a.text)); return 0
+        root = campaign_root(a.root)
+        if a.cmd == "show":
+            t = get_tier(root)
+            print(f"difficulty_tier {t}: {DESCRIBE[t]}" if t else f"difficulty_tier not set (campaign made before 0.2.6): {DESCRIBE[DEFAULT]}")
+        else:
+            b, t = set_tier(root, a.tier, a.by)
+            print(f"difficulty_tier {b} -> {t}: {DESCRIBE[t]}. Cards already written keep their fights; re-check them with plan_cards.py validate.")
+    except ValueError as ex:
+        print(f"ERROR: {ex}", file=sys.stderr); return 2
+    return 0
 
 
 if __name__ == "__main__":

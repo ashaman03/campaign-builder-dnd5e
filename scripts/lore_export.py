@@ -82,7 +82,7 @@ def sections(text):
 
 def card_titles(root):
     out = {}
-    for f in sorted(paths(root)["cards"].glob("card_*.md")):
+    for f in sorted(paths(root)["cards"].glob("card_[0-9][0-9].md")):
         m = re.search(r'^title:\s*"?(.*?)"?\s*$', f.read_text(encoding="utf-8"), re.M)
         out[f.stem.split("_")[1]] = m.group(1) if m else ""
     return out
@@ -99,6 +99,27 @@ def places_from(chart_text):
 
 def read_notes(root):
     return read_jsonl(export_dir(root) / "world_bible_notes.jsonl")
+
+
+SEALED_ID = re.compile(r"\b(?:FIGHT|SCENE|CLUE|SECRET|TWIST|REVEAL|STAGE)_[0-9]{2}(?:_[A-Z0-9]+)*\b")
+
+
+def player_text(s):
+    """0.2.7 (playtest brutal B10): exported 'what the player saw' text never carries DM-side heading ids or the word 'sealed'."""
+    s = SEALED_ID.sub("", str(s))
+    s = re.sub(r"\b(?:the )?sealed\b ?", "", s, flags=re.I)
+    s = re.sub(r"\(\s*\)", "", s)
+    s = re.sub(r"\s{2,}", " ", s).strip(" ;,")
+    return s
+
+
+def ratio_label(v):
+    try:
+        from plan_cards import ratio_bucket
+        b = ratio_bucket(v)
+    except Exception:
+        b = None
+    return {"story-heavy": "story-heavy", "balanced": "even split", "fight-heavy": "fight-heavy"}.get(b, v)
 
 
 def build(root):
@@ -148,6 +169,8 @@ def build(root):
     loc = state["location"]
     places, seen = [], set()
     def add_place(name, why):
+        if name and "(" in name and ")" not in name:  # 0.2.8 m15: "the Third Lantern waystation (after the raid" -> the place only
+            name = name.split("(")[0].strip()
         if name and name.lower() not in seen:
             seen.add(name.lower()); places.append({"name": name, "region": None, "known_from": why})
     for n in places_from(chart):
@@ -157,7 +180,12 @@ def build(root):
         add_place((h.get("location") or {}).get("place"), f"handoff {h.get('card')}")
     for e in npcs:
         for part in re.split(r",", e.get("location") or "")[:1]:
-            add_place(part.strip(), "NPC location")
+            part = part.strip()
+            # 0.2.7 (playtest normal m5): "with the party at Gullet Reach" is where a person is, not a place name
+            mm = re.match(r"^(?:with (?:the )?party|travel+ing with (?:the )?party|on the road)(?:\s+(?:at|in|near)\s+(.+))?$", part, re.I)
+            if mm:
+                part = (mm.group(1) or "").strip()
+            add_place(part, "NPC location")
     for p in places:
         p["region"] = loc.get("region")
     for n in notes:
@@ -168,12 +196,12 @@ def build(root):
     timeline, seen_t = [], set()
     for f, h in handoffs:
         c = h["card"]
-        ev = [d["text"] for d in h.get("player_decisions", [])]
+        ev = [player_text(d["text"]) for d in h.get("player_decisions", [])]
         for t in ev:
             seen_t.add(t)
         timeline.append({"chapter": c, "title": titles.get(c, ""), "day_at_end": (h.get("location") or {}).get("day"), "events": ev})
     cur = (read_json(P["notes"], {}) or {}).get("player_decisions", [])
-    extra = [d["text"] for d in cur if d["text"] not in seen_t]
+    extra = [player_text(d["text"]) for d in cur if player_text(d["text"]) not in seen_t]
     if extra:
         timeline.append({"chapter": "now", "title": "since the last handoff", "day_at_end": loc.get("day"), "events": extra})
     for n in notes:
@@ -196,7 +224,11 @@ def build(root):
         return any(str(x).strip().lower() == "dead" for x in c.get("conditions", []))
     remembered = [e for t in timeline for e in t["events"]]
     legacy = {"members": [{"id": c["id"], "name": c["name"], "pronouns": c["pronouns"], "class": c["class"], "level": c.get("level"),
-                           "fate": "dead" if dead(c) else "alive"} for c in state["party"]],
+                           "fate": "dead" if dead(c) else "alive"} for c in state["party"]]
+                          + [{"id": f["id"], "name": f["name"], "pronouns": (f.get("sheet") or {}).get("pronouns", ""),  # 0.2.8 M3: the fallen
+                              "class": (f.get("sheet") or {}).get("class", ""), "level": (f.get("sheet") or {}).get("level"),
+                              "fate": (f"fell on Day {f.get('day')}: {player_text(f.get('reason', ''))}" if f.get("dead", True) else f"left the party: {player_text(f.get('reason', ''))}"),  # 0.2.9 (N-R3-6)
+                              "fallen": True} for f in state.get("fallen", [])],
               "remembered_for": remembered, "author_notes": [n["text"] for n in notes if n["kind"] == "legacy"]}
     threads = [{"id": t["id"], "text": t["text"], "type": t.get("type")} for t in state.get("open_threads", [])]
     factions = [{"name": n["name"], "state_at_end": n["text"]} for n in notes if n["kind"] == "faction"]
@@ -218,10 +250,14 @@ def build(root):
     plan_secs = sections(plan.read_text(encoding="utf-8")) if plan.exists() else {}
     arc = next((v for k, v in plan_secs.items() if k.lower().startswith("arc")), "")
     peek = next((v for k, v in plan_secs.items() if k.lower().startswith("peek")), "")
+    opened = set()  # 0.2.7 (playtest normal m5): sealed headings the DM opened in play are things the player learned
+    for _, h in handoffs:
+        opened |= {str(x).split()[0] for x in h.get("sealed_in_play", []) if str(x).strip()}
+    opened |= {str(x).split()[0] for x in (read_json(P["notes"], {}) or {}).get("sealed_in_play", []) if str(x).strip()}
     sealed_sections = []
-    for f in sorted(P["sealed"].glob("card_*.md")):
+    for f in sorted(P["sealed"].glob("card_[0-9][0-9].md")):
         for head, body in sections(f.read_text(encoding="utf-8")).items():
-            sealed_sections.append({"card": f.stem.split("_")[1], "id": head, "text": body})
+            sealed_sections.append({"card": f.stem.split("_")[1], "id": head, "text": body} | ({"opened_in_play": True} if head in opened else {}))
     secrets = []
     for nid, c in sorted(canon.items()):
         if c.get("secret") and nid not in rec_notes:
@@ -235,7 +271,7 @@ def build(root):
         "source": {"state_sha256": sha256_file(P["state"]), "handoffs": {f.name: sha256_file(f) for f, _ in handoffs},
                    "notes_sha256": hashlib.sha256(json.dumps(notes, sort_keys=True).encode()).hexdigest()},
         "revealed": {
-            "setting": {k: answers[k] for k in STORY_ANSWERS if k in answers},
+            "setting": {k: ratio_label(answers[k]) if k == "story_fight_ratio" else answers[k] for k in STORY_ANSWERS if k in answers},
             "premise_player_safe": peek,
             "end": {"region": loc.get("region"), "place": loc.get("place"), "day": loc.get("day")},
             "places": places, "ride_time_chart": chart, "factions": factions, "npcs": npcs, "timeline": timeline,
@@ -310,7 +346,7 @@ def sealed_phrases(sealed):
     out = [s["secret"] for s in sealed.get("npc_secrets", [])]
     out += [u["secret"] for u in sealed.get("unmet_npcs", []) if u.get("secret")]
     out += [q["text"] for q in sealed.get("quarantined", [])]
-    out += [sealed.get("arc", "")] + [s["text"] for s in sealed.get("sealed_sections", [])] + list(sealed.get("author_notes", []))
+    out += [sealed.get("arc", "")] + [s["text"] for s in sealed.get("sealed_sections", []) if not s.get("opened_in_play")] + list(sealed.get("author_notes", []))
     return [t for t in out if t and len(norm(t).split()) >= 3]
 
 
@@ -407,6 +443,8 @@ def validate(root, file=None):
             if e and (e["name"] != n["name"] or e["pronouns"] != n["pronouns"]):
                 errs.append(f"{h.name}: {n['id']} is {n['name']} ({n['pronouns']}) but the bible has {e['name']} ({e['pronouns']})")
     for m in r["party_legacy"]["members"]:
+        if m.get("fallen"):
+            continue  # 0.2.8 M3: checked against state["fallen"], not the living sheet
         c = next((x for x in state["party"] if x["id"] == m["id"]), None)
         if not c or c["name"] != m["name"] or c["pronouns"] != m["pronouns"]:
             errs.append(f"party member {m['name']}: does not match the final state sheet")
@@ -426,6 +464,9 @@ def validate(root, file=None):
                 yield from keys(v)
     if "secret" in set(keys(r)):
         errs.append("a 'secret' field in the revealed layer: a canon entry was copied without removing it")
+    import json as _json  # 0.2.9 (N-R3-6): no sealed heading id anywhere in the revealed layer (the fallen and legacy text too)
+    for id_ in sorted(set(SEALED_ID.findall(_json.dumps(r)))):
+        errs.append(f"a sealed heading id ({id_}) is in the revealed layer (party legacy / fallen text?); rewrite it in story words")
     leaks_ = revealed_leaks(b)
     for l in leaks_:
         errs.append(f"sealed lore appears in the revealed layer: '{l}'. Either the player learned it (add a `note --kind reveal`) or remove it")
